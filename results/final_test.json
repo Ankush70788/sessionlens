@@ -1,0 +1,70 @@
+{
+  "config": {
+    "word_ngrams": [
+      1,
+      2
+    ],
+    "char_ngrams": [
+      2,
+      5
+    ],
+    "min_df": 2,
+    "max_features_word": 200000,
+    "max_features_char": 300000,
+    "C": 2.0,
+    "class_weight": null,
+    "tune_thresholds": true,
+    "sublinear_tf": true,
+    "distress_head": false
+  },
+  "split_sizes": {
+    "train": 43410,
+    "dev": 5426,
+    "test": 5427
+  },
+  "test": {
+    "macro_f1_28": 0.4726,
+    "micro_f1_28": 0.5576,
+    "macro_f1_ekman": 0.5899,
+    "distress_f1": 0.5869,
+    "distress_precision": 0.6163,
+    "distress_recall": 0.5603
+  },
+  "per_label_f1_test": {
+    "admiration": 0.6376,
+    "amusement": 0.7979,
+    "anger": 0.4375,
+    "annoyance": 0.3312,
+    "approval": 0.3227,
+    "caring": 0.2865,
+    "confusion": 0.3679,
+    "curiosity": 0.5438,
+    "desire": 0.4397,
+    "disappointment": 0.2481,
+    "disapproval": 0.3617,
+    "disgust": 0.4456,
+    "embarrassment": 0.4225,
+    "excitement": 0.3923,
+    "fear": 0.627,
+    "gratitude": 0.922,
+    "grief": 0.2222,
+    "joy": 0.5971,
+    "love": 0.7922,
+    "nervousness": 0.3243,
+    "optimism": 0.5368,
+    "pride": 0.48,
+    "realization": 0.3197,
+    "relief": 0.0769,
+    "remorse": 0.646,
+    "sadness": 0.5217,
+    "surprise": 0.4752,
+    "neutral": 0.6562
+  },
+  "latency_ms_single_p50": 2.99,
+  "latency_ms_single_p95": 3.35,
+  "throughput_utterances_per_s": 9006,
+  "train_seconds": 60.0,
+  "model_size_mb": 30.5,
+  "hardware": "x86_64, 2 vCPU, no GPU",
+  "session_endpoint_ms_p50_12_turn_demo": 16.6
+}
