@@ -1,0 +1,124 @@
+[
+  {
+    "name": "v0 always 'neutral' baseline",
+    "macro_f1_28": 0.0173,
+    "micro_f1_28": 0.2951,
+    "macro_f1_ekman": 0.0694,
+    "distress_f1": 0.0,
+    "distress_precision": 0.0,
+    "distress_recall": 0.0,
+    "eval_on": "dev half B"
+  },
+  {
+    "name": "v1 word 1-2gram TF-IDF + LR, threshold 0.5",
+    "macro_f1_28": 0.3832,
+    "micro_f1_28": 0.5536,
+    "macro_f1_ekman": 0.4937,
+    "distress_f1": 0.4224,
+    "distress_precision": 0.7473,
+    "distress_recall": 0.2944,
+    "eval_on": "dev half B",
+    "train_seconds": 5.9
+  },
+  {
+    "name": "v2 + char 2-5gram TF-IDF",
+    "macro_f1_28": 0.4132,
+    "micro_f1_28": 0.5592,
+    "macro_f1_ekman": 0.5343,
+    "distress_f1": 0.5084,
+    "distress_precision": 0.7165,
+    "distress_recall": 0.3939,
+    "eval_on": "dev half B",
+    "train_seconds": 61.6
+  },
+  {
+    "name": "v3 + per-label thresholds tuned on dev",
+    "macro_f1_28": 0.4815,
+    "micro_f1_28": 0.55,
+    "macro_f1_ekman": 0.5615,
+    "distress_f1": 0.5727,
+    "distress_precision": 0.583,
+    "distress_recall": 0.5628,
+    "eval_on": "dev half B (thresholds tuned on dev half A)",
+    "train_seconds": 66.8
+  },
+  {
+    "name": "v4 + balanced class weights",
+    "macro_f1_28": 0.4721,
+    "micro_f1_28": 0.5398,
+    "macro_f1_ekman": 0.5674,
+    "distress_f1": 0.5844,
+    "distress_precision": 0.5844,
+    "distress_recall": 0.5844,
+    "eval_on": "dev half B (thresholds tuned on dev half A)",
+    "train_seconds": 85.1
+  },
+  {
+    "name": "v5 C=2 (more regularisation)",
+    "macro_f1_28": 0.4899,
+    "micro_f1_28": 0.5584,
+    "macro_f1_ekman": 0.5743,
+    "distress_f1": 0.5893,
+    "distress_precision": 0.635,
+    "distress_recall": 0.5498,
+    "eval_on": "dev half B (thresholds tuned on dev half A)",
+    "train_seconds": 58.3,
+    "note": "SELECTED (best dev macro-F1 and distress F1)"
+  },
+  {
+    "name": "v6 C=8 (less regularisation)",
+    "macro_f1_28": 0.4784,
+    "micro_f1_28": 0.5379,
+    "macro_f1_ekman": 0.5633,
+    "distress_f1": 0.5664,
+    "distress_precision": 0.5702,
+    "distress_recall": 0.5628,
+    "eval_on": "dev half B (thresholds tuned on dev half A)",
+    "train_seconds": 77.4
+  },
+  {
+    "name": "v7 C=1",
+    "macro_f1_28": 0.4809,
+    "micro_f1_28": 0.567,
+    "macro_f1_ekman": 0.5761,
+    "distress_f1": 0.5847,
+    "distress_precision": 0.63,
+    "distress_recall": 0.5455,
+    "eval_on": "dev half B (thresholds tuned on dev half A)",
+    "train_seconds": 45.2
+  },
+  {
+    "name": "v8 C=2 + dedicated distress head",
+    "macro_f1_28": 0.4899,
+    "micro_f1_28": 0.5584,
+    "macro_f1_ekman": 0.5743,
+    "distress_f1": 0.5737,
+    "distress_precision": 0.5379,
+    "distress_recall": 0.6147,
+    "eval_on": "dev half B (thresholds tuned on dev half A)",
+    "train_seconds": 60.1,
+    "note": "rejected: distress head raised recall but lowered F1"
+  },
+  {
+    "name": "v9 v5 + MultinomialNB ensemble (w=0.85)",
+    "macro_f1_28": 0.4854,
+    "micro_f1_28": 0.5551,
+    "macro_f1_ekman": 0.5742,
+    "distress_f1": 0.5858,
+    "distress_precision": 0.6214,
+    "distress_recall": 0.5541,
+    "eval_on": "dev half B (thresholds tuned on dev half A)",
+    "note": "rejected: no gain over v5"
+  },
+  {
+    "name": "v10 v5 + SGD modified-huber ensemble (w=0.7)",
+    "macro_f1_28": 0.4713,
+    "micro_f1_28": 0.545,
+    "macro_f1_ekman": 0.561,
+    "distress_f1": 0.5451,
+    "distress_precision": 0.5536,
+    "distress_recall": 0.5368,
+    "eval_on": "dev half B (thresholds tuned on dev half A)",
+    "note": "rejected: worse than v5"
+  }
+]
