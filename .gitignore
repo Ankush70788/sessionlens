@@ -5,3 +5,5 @@ data/*.txt
 data/*.json
 models/
 .pytest_cache/
+.venv/
+data/domain/
