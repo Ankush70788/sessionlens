@@ -1,0 +1,259 @@
+{
+  "keep_rule": "paired bootstrap, new better in >= 95% of 1000 dev resamples (distress: dev F2, and ED F2 not worse)",
+  "best_labels": "E1 thresholds tuned on 5-fold OOF train predictions",
+  "best_distress": "E5 distress flag: ratio score, threshold tuned for F2",
+  "experiments": {
+    "E0 v5 baseline (thresholds tuned on half of dev)": {
+      "dev_macro_f1_28": 0.4869,
+      "dev_macro_f1_ekman": 0.5729,
+      "dev_distress_precision": 0.5905,
+      "dev_distress_recall": 0.5869,
+      "dev_distress_f1": 0.5887,
+      "dev_distress_f2": 0.5876,
+      "ed_precision": 0.8157,
+      "ed_recall": 0.3924,
+      "ed_f1": 0.5299,
+      "ed_f2": 0.4379,
+      "ed_auroc": 0.7062,
+      "esconv_recall": 0.4663,
+      "decision": "baseline",
+      "dev_macro_f1_28_mean_5_seeds": 0.488
+    },
+    "E1 thresholds tuned on 5-fold OOF train predictions": {
+      "dev_macro_f1_28": 0.499,
+      "dev_macro_f1_ekman": 0.5874,
+      "dev_distress_precision": 0.5863,
+      "dev_distress_recall": 0.6319,
+      "dev_distress_f1": 0.6083,
+      "dev_distress_f2": 0.6222,
+      "ed_precision": 0.7712,
+      "ed_recall": 0.4519,
+      "ed_f1": 0.5699,
+      "ed_f2": 0.4927,
+      "ed_auroc": 0.7062,
+      "esconv_recall": 0.5417,
+      "decision": "KEPT",
+      "vs_best": {
+        "delta": 0.0123,
+        "ci95": [
+          0.0043,
+          0.0209
+        ],
+        "p_better": 1.0
+      }
+    },
+    "E2 + negation marking": {
+      "dev_macro_f1_28": 0.4992,
+      "dev_macro_f1_ekman": 0.5881,
+      "dev_distress_precision": 0.5906,
+      "dev_distress_recall": 0.6401,
+      "dev_distress_f1": 0.6143,
+      "dev_distress_f2": 0.6295,
+      "ed_precision": 0.7728,
+      "ed_recall": 0.4486,
+      "ed_f1": 0.5677,
+      "ed_f2": 0.4897,
+      "ed_auroc": 0.7139,
+      "esconv_recall": 0.5516,
+      "decision": "dropped",
+      "vs_best": {
+        "delta": 0.0001,
+        "ci95": [
+          -0.007,
+          0.0069
+        ],
+        "p_better": 0.505
+      }
+    },
+    "E3 + per-emotion C": {
+      "dev_macro_f1_28": 0.4931,
+      "dev_macro_f1_ekman": 0.5871,
+      "dev_distress_precision": 0.5665,
+      "dev_distress_recall": 0.6442,
+      "dev_distress_f1": 0.6029,
+      "dev_distress_f2": 0.627,
+      "ed_precision": 0.7496,
+      "ed_recall": 0.4724,
+      "ed_f1": 0.5796,
+      "ed_f2": 0.5102,
+      "ed_auroc": 0.7076,
+      "esconv_recall": 0.5615,
+      "decision": "dropped",
+      "vs_best": {
+        "delta": -0.0061,
+        "ci95": [
+          -0.0178,
+          0.0056
+        ],
+        "p_better": 0.145
+      },
+      "chosen_C": {
+        "admiration": 1.0,
+        "amusement": 1.0,
+        "anger": 1.0,
+        "annoyance": 1.0,
+        "approval": 0.5,
+        "caring": 2.0,
+        "confusion": 2.0,
+        "curiosity": 0.5,
+        "desire": 0.5,
+        "disappointment": 0.5,
+        "disapproval": 1.0,
+        "disgust": 1.0,
+        "embarrassment": 1.0,
+        "excitement": 2.0,
+        "fear": 2.0,
+        "gratitude": 1.0,
+        "grief": 8.0,
+        "joy": 0.5,
+        "love": 0.5,
+        "nervousness": 8.0,
+        "optimism": 0.5,
+        "pride": 4.0,
+        "realization": 1.0,
+        "relief": 8.0,
+        "remorse": 2.0,
+        "sadness": 2.0,
+        "surprise": 2.0,
+        "neutral": 1.0
+      }
+    },
+    "E4 + stacking on the 28 probabilities": {
+      "dev_macro_f1_28": 0.4864,
+      "dev_macro_f1_ekman": 0.5804,
+      "dev_distress_precision": 0.556,
+      "dev_distress_recall": 0.6401,
+      "dev_distress_f1": 0.5951,
+      "dev_distress_f2": 0.6213,
+      "ed_precision": 0.7622,
+      "ed_recall": 0.4714,
+      "ed_f1": 0.5825,
+      "ed_f2": 0.5103,
+      "ed_auroc": 0.7317,
+      "esconv_recall": 0.5952,
+      "decision": "dropped",
+      "vs_best": {
+        "delta": -0.0124,
+        "ci95": [
+          -0.0242,
+          0.0007
+        ],
+        "p_better": 0.033
+      }
+    },
+    "E5 distress flag: ratio score, threshold tuned for F1": {
+      "dev_macro_f1_28": 0.499,
+      "dev_macro_f1_ekman": 0.5874,
+      "dev_distress_precision": 0.6366,
+      "dev_distress_recall": 0.5767,
+      "dev_distress_f1": 0.6052,
+      "dev_distress_f2": 0.5877,
+      "ed_precision": 0.8151,
+      "ed_recall": 0.4097,
+      "ed_f1": 0.5453,
+      "ed_f2": 0.455,
+      "ed_auroc": 0.7165,
+      "esconv_recall": 0.4802,
+      "decision": "dropped",
+      "vs_best": {
+        "dev_distress_f2": {
+          "delta": -0.0345,
+          "ci95": [
+            -0.0549,
+            -0.0177
+          ],
+          "p_better": 0.0
+        },
+        "ed_f2": {
+          "delta": -0.0377,
+          "ci95": [
+            -0.0515,
+            -0.0252
+          ],
+          "p_better": 0.0
+        }
+      },
+      "distress_threshold": 1.23
+    },
+    "E5 distress flag: maxprob score, threshold tuned for F2": {
+      "dev_macro_f1_28": 0.499,
+      "dev_macro_f1_ekman": 0.5874,
+      "dev_distress_precision": 0.3641,
+      "dev_distress_recall": 0.7914,
+      "dev_distress_f1": 0.4987,
+      "dev_distress_f2": 0.6409,
+      "ed_precision": 0.605,
+      "ed_recall": 0.6789,
+      "ed_f1": 0.6398,
+      "ed_f2": 0.6627,
+      "ed_auroc": 0.7062,
+      "esconv_recall": 0.7817,
+      "decision": "dropped",
+      "vs_best": {
+        "dev_distress_f2": {
+          "delta": 0.0189,
+          "ci95": [
+            -0.0111,
+            0.0477
+          ],
+          "p_better": 0.894
+        },
+        "ed_f2": {
+          "delta": 0.1701,
+          "ci95": [
+            0.1438,
+            0.1958
+          ],
+          "p_better": 1.0
+        }
+      },
+      "distress_threshold": 0.049999999999999996
+    },
+    "E5 distress flag: ratio score, threshold tuned for F2": {
+      "dev_macro_f1_28": 0.499,
+      "dev_macro_f1_ekman": 0.5874,
+      "dev_distress_precision": 0.3831,
+      "dev_distress_recall": 0.7873,
+      "dev_distress_f1": 0.5154,
+      "dev_distress_f2": 0.6501,
+      "ed_precision": 0.6315,
+      "ed_recall": 0.6465,
+      "ed_f1": 0.6389,
+      "ed_f2": 0.6434,
+      "ed_auroc": 0.7165,
+      "esconv_recall": 0.754,
+      "decision": "KEPT",
+      "vs_best": {
+        "dev_distress_f2": {
+          "delta": 0.0281,
+          "ci95": [
+            -0.0021,
+            0.056
+          ],
+          "p_better": 0.966
+        },
+        "ed_f2": {
+          "delta": 0.1508,
+          "ci95": [
+            0.1262,
+            0.1744
+          ],
+          "p_better": 1.0
+        }
+      },
+      "distress_threshold": 0.51
+    },
+    "E6 retrain on train + dev (C=2, therapy-style dev only)": {
+      "train only": {
+        "ed_f1": 0.5699,
+        "ed_recall": 0.4519,
+        "ed_auroc": 0.7062
+      },
+      "train + dev": {
+        "ed_f1": 0.5754,
+        "ed_recall": 0.4659,
+        "ed_auroc": 0.7061
+      }
+    }
+  }
+}

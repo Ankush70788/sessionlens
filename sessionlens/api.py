@@ -43,10 +43,10 @@ def health():
 @app.post("/v1/emotions")
 def emotions(body: UtteranceIn):
     m = get_model()
-    preds = m.predict(body.texts)
-    dist = m.distress_proba(body.texts)
+    sc = m.scores(body.texts)
     return [{"text": t, "emotions": [m.labels[j] for j, v in enumerate(row) if v],
-             "distress": round(float(d), 3)} for t, row, d in zip(body.texts, preds, dist)]
+             "distress": round(float(d), 3), "distress_flag": bool(f)}
+            for t, row, d, f in zip(body.texts, sc["labels"], sc["distress"], sc["flag"])]
 
 
 @app.post("/v1/session")
