@@ -54,3 +54,34 @@ def test_obvious_emotions():
     pred = m.predict(["Thank you so much, I really appreciate it!", "I am so scared of tomorrow"])
     assert pred[0, EMOTIONS.index("gratitude")] == 1
     assert m.predict_distress(["I am so scared of tomorrow"])[0] == 1
+
+
+# ---------------------------------------------------------------- therapy-style eval sets
+def test_ed_mapping_is_disjoint():
+    from sessionlens.domain_data import ED_DISTRESS, ED_NOT_DISTRESS
+    assert not ED_DISTRESS & ED_NOT_DISTRESS
+
+
+def test_domain_loaders_split_without_overlap(tmp_path):
+    import json
+    from sessionlens.domain_data import load_empathetic, load_esconv
+
+    ed = tmp_path / "empatheticdialogues"
+    ed.mkdir()
+    head = "conv_id,utterance_idx,context,prompt,speaker_idx,utterance,selfeval,tags\n"
+    (ed / "valid.csv").write_text(head + "c1,1,sad,p,0,I lost my dog_comma_ sadly,,\n"
+                                         "c1,2,sad,p,1,Sorry,,\nc2,1,angry,p,0,ugh,,\n")
+    (ed / "test.csv").write_text(head + "c3,1,joyful,p,0,Great day!,,\n")
+    assert load_empathetic("dev", tmp_path) == (["I lost my dog, sadly"], [1], ["sad"])
+    assert load_empathetic("test", tmp_path)[1] == [0]
+
+    chat = lambda emo: {"emotion_type": emo, "problem_type": "x", "situation": "s",
+                        "survey_score": {"seeker": {"initial_emotion_intensity": "4",
+                                                    "final_emotion_intensity": "2"}},
+                        "dialog": [{"speaker": "seeker", "content": "hi\n"},
+                                   {"speaker": "supporter", "content": "hello"}]}
+    (tmp_path / "ESConv.json").write_text(json.dumps([chat("anxiety"), chat("anger"), chat("sadness")]))
+    dev, test = load_esconv("dev", tmp_path), load_esconv("test", tmp_path)
+    assert [c.index for c in dev] == [0, 2] and [c.index for c in test] == [1]
+    assert dev[0].transcript == "Seeker: hi\nSupporter: hello"
+    assert dev[0].is_distress and not test[0].is_distress
