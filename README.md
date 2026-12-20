@@ -57,6 +57,35 @@ variant was scored on half B. Test was touched once, for the chosen model.
 
 Net gain from v1 to v5: macro-F1 **+28%** (0.383 to 0.490), distress recall **+87%** (0.294 to 0.550).
 
+## Does it work on therapy-style speech? (dev half, baseline v5)
+
+GoEmotions is Reddit comments, so the model is also scored on three conversational sets. They are
+used only for evaluation, never for training, and each is split once by conversation into a
+**dev half** (to compare ideas) and a **locked test half** (scored only for a release).
+
+| Set | What is scored | n | Precision | Recall | F1 | AUROC |
+|---|---|---|---|---|---|---|
+| GoEmotions test (for comparison) | distress in a Reddit comment | 5,427 | 0.616 | 0.560 | 0.587 | — |
+| EmpatheticDialogues | distress in the speaker's opening line | 1,923 | 0.816 | **0.392** | 0.530 | 0.706 |
+| ESConv | distress in the seeker's own problem description | 504 | — | **0.466** | — | — |
+| ESConv | at least one seeker turn flagged in a distress chat | 504 | — | 0.869 | — | — |
+| AnnoMI | client turns, hand-labelled | pending | | | | |
+
+- **Recall drops from 0.56 to about 0.4 on conversational speech**: the model misses most distress
+  that isn't put in Reddit-style words. This is the main thing to improve.
+- **Session trend:** every ESConv seeker reported feeling better by the end of the chat. SessionLens
+  said "eased" for 50% of them; the correlation between the drop the seeker reported and the drop the
+  model measured is weak (Spearman 0.10). This set can't test a session that gets worse.
+- EmpatheticDialogues labels come from the conversation's emotion (e.g. *afraid, sad, guilty* =
+  distress; *joyful, grateful, proud* = none); anger, disgust and ambiguous emotions are left out.
+
+```bash
+python scripts/download_data.py domain   # EmpatheticDialogues, ESConv, AnnoMI
+python scripts/eval_domain.py            # dev half -> results/domain_eval_dev.json
+python scripts/label_annomi.py           # hand-label AnnoMI client turns (y/n/u, resumable)
+python scripts/eval_domain.py --split test   # locked half: releases only
+```
+
 ## Design
 
 ```
@@ -68,6 +97,8 @@ transcript ──parse──> client turns ──TF-IDF (word 1-2g + char 2-5g)�
 - `sessionlens/model.py` features, classifier, threshold tuning
 - `sessionlens/session.py` transcript parsing, timeline, distress trend, note draft
 - `sessionlens/api.py` FastAPI service (`/v1/emotions`, `/v1/session`)
+- `sessionlens/domain_data.py` loaders and dev/test splits for the therapy-style eval sets
+- `scripts/eval_domain.py`, `scripts/label_annomi.py` therapy-style evaluation and hand labelling
 - `scripts/iterate.py`, `scripts/ensemble_check.py` the experiments above
 - `scripts/train_final.py` trains v5, scores test, benchmarks latency
 
@@ -77,7 +108,7 @@ transcript ──parse──> client turns ──TF-IDF (word 1-2g + char 2-5g)�
 
 ```bash
 pip install -r requirements.txt
-python scripts/download_data.py      # GoEmotions from google-research on GitHub
+python scripts/download_data.py      # GoEmotions + the therapy-style eval sets
 python scripts/train_final.py        # ~1 min on a laptop CPU
 python -m sessionlens.cli examples/demo_session.txt
 uvicorn sessionlens.api:app --port 8000
@@ -93,4 +124,7 @@ pytest -q
 - Rare emotions are weak (relief F1 0.08, grief 0.22) because they have very few training examples.
 - Any clinical use needs consent, privacy review and a clinician in the loop.
 
-Data: GoEmotions (Demszky et al., ACL 2020), Apache-2.0.
+Data: GoEmotions (Demszky et al., ACL 2020), Apache-2.0, for training. Evaluation only:
+EmpatheticDialogues (Rashkin et al., ACL 2019) and ESConv (Liu et al., ACL 2021), both CC BY-NC 4.0,
+non-commercial use only; AnnoMI (Wu et al., ICASSP 2022), described as public domain in its paper.
+None of these files are committed; the AnnoMI labels file holds ids and labels only.
