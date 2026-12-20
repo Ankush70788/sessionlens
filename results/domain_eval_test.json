@@ -1,0 +1,56 @@
+{
+  "split": "test",
+  "empathetic_dialogues": {
+    "n": 1764,
+    "positives": 817,
+    "precision": 0.6222,
+    "recall": 0.6169,
+    "f1": 0.6195,
+    "auroc": 0.7096,
+    "flag_rate_by_emotion": {
+      "sad": 0.7727,
+      "devastated": 0.7576,
+      "guilty": 0.6818,
+      "lonely": 0.641,
+      "ashamed": 0.625,
+      "anxious": 0.6026,
+      "terrified": 0.5775,
+      "apprehensive": 0.5775,
+      "afraid": 0.5479,
+      "disappointed": 0.5062,
+      "embarrassed": 0.5062,
+      "caring": 0.4625,
+      "grateful": 0.4421,
+      "faithful": 0.44,
+      "trusting": 0.4062,
+      "hopeful": 0.3797,
+      "prepared": 0.3247,
+      "confident": 0.32,
+      "content": 0.3026,
+      "joyful": 0.3012,
+      "proud": 0.2292,
+      "excited": 0.1758,
+      "impressed": 0.1728
+    }
+  },
+  "esconv": {
+    "n_chats": 577,
+    "n_distress_chats": 511,
+    "recall_on_situation_text": 0.7299,
+    "recall_any_seeker_turn_flagged": 1.0,
+    "trend": {
+      "seeker_reported_eased_share": 1.0,
+      "model_says_eased_when_seeker_eased": 0.7608,
+      "spearman_intensity_drop_vs_model_drop": -0.0476,
+      "spearman_p_value": 0.25,
+      "direction_table_seeker_vs_model": {
+        "eased->eased": 439,
+        "eased->rose": 44,
+        "eased->steady": 94
+      }
+    }
+  },
+  "annomi_hand_labelled": {
+    "note": "no labels yet: run scripts/label_annomi.py"
+  }
+}
