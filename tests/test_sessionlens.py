@@ -85,3 +85,27 @@ def test_domain_loaders_split_without_overlap(tmp_path):
     assert [c.index for c in dev] == [0, 2] and [c.index for c in test] == [1]
     assert dev[0].transcript == "Seeker: hi\nSupporter: hello"
     assert dev[0].is_distress and not test[0].is_distress
+
+
+# ---------------------------------------------------------------- Phase 1 behaviour
+def test_negation_marking_stops_at_clause_end():
+    from sessionlens.model import mark_negation
+    assert mark_negation("i'm not happy, really") == "i'm not happy_neg, really"
+    assert mark_negation("i barely slept") == "i barely slept_neg"
+
+
+def test_fbeta_threshold_favours_recall_when_beta_is_2():
+    # positives at 0.9 and 0.2; three negatives at 0.25 and one at 0.1
+    y = np.array([[1], [1], [0], [0], [0], [0]])
+    p = np.array([[0.9], [0.2], [0.25], [0.25], [0.25], [0.1]])
+    assert tune_thresholds(y, p, beta=1.0)[0] > 0.25   # F1 0.67: keep only the sure positive
+    assert tune_thresholds(y, p, beta=2.0)[0] <= 0.2   # F2 0.77: catch both, accept 3 false alarms
+
+
+@pytest.mark.skipif(not HAS_MODEL, reason="run scripts/train_final.py first")
+def test_distress_score_and_flag_agree():
+    from sessionlens.api import get_model
+    m = get_model()
+    sc = m.scores(["I am so scared of tomorrow", "Thanks, that was a lovely day", "ok", "I miss her so much"])
+    assert ((sc["distress"] >= 0.5) == (sc["flag"] == 1)).all()
+    assert sc["flag"][0] == 1 and sc["flag"][1] == 0

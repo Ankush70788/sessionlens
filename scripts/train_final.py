@@ -1,22 +1,29 @@
-"""Train the selected config (v5), tune thresholds on the full dev split, score the
-untouched test split once, benchmark latency, and save the model."""
+"""Train the selected config, score the untouched test split once, benchmark latency, save.
+
+Selected (Phase 1, see results/phase1.json): v5 features and C=2, per-label thresholds tuned on
+5-fold out-of-fold predictions, a distress flag tuned for F2 (recall first), trained on
+train + dev (dev is no longer needed for tuning, so it becomes training data)."""
 from __future__ import annotations
 
 import json
+import os
 import platform
 import sys
 import time
 from pathlib import Path
 
 import numpy as np
+import sklearn
+from sklearn.metrics import fbeta_score
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from sessionlens.data import EMOTIONS, load_split  # noqa: E402
+from sessionlens.data import EMOTIONS, load_split, to_distress  # noqa: E402
 from sessionlens.metrics import evaluate, per_label_f1  # noqa: E402
 from sessionlens.model import Config, EmotionModel  # noqa: E402
 
-SELECTED = Config(char_ngrams=(2, 5), tune_thresholds=True, C=2.0)
+SELECTED = Config(char_ngrams=(2, 5), tune_thresholds=True, C=2.0, threshold_source="oof",
+                  distress_mode="ratio", distress_beta=2.0)
 
 
 def main():
@@ -25,11 +32,13 @@ def main():
     te_x, te_y = load_split("test")
 
     t0 = time.time()
-    model = EmotionModel(SELECTED).fit(tr_x, tr_y, dv_x, dv_y)
+    model = EmotionModel(SELECTED).fit(tr_x + dv_x, np.vstack([tr_y, dv_y]))
     train_s = time.time() - t0
 
-    pred = model.predict(te_x)
-    test = evaluate(te_y, pred)
+    sc = model.scores(te_x)
+    pred = sc["labels"]
+    test = evaluate(te_y, pred, sc["flag"])
+    test["distress_f2"] = round(float(fbeta_score(to_distress(te_y), sc["flag"], beta=2)), 4)
 
     # Latency: single utterance (p50 / p95) and batched throughput.
     sample = te_x[:500]
@@ -50,7 +59,9 @@ def main():
 
     out = {
         "config": SELECTED.__dict__,
+        "trained_on": "train + dev",
         "split_sizes": {"train": len(tr_x), "dev": len(dv_x), "test": len(te_x)},
+        "distress_threshold": round(model.distress_threshold, 3),
         "test": test,
         "per_label_f1_test": per_label_f1(te_y, pred, EMOTIONS),
         "latency_ms_single_p50": round(float(np.percentile(lat, 50)), 2),
@@ -58,7 +69,9 @@ def main():
         "throughput_utterances_per_s": round(len(te_x) / batch_s),
         "train_seconds": round(train_s, 1),
         "model_size_mb": round(path.stat().st_size / 1e6, 1),
-        "hardware": f"{platform.processor() or platform.machine()}, 2 vCPU, no GPU",
+        "hardware": f"{platform.processor() or platform.machine()}, {os.cpu_count()} CPUs, no GPU",
+        "python": platform.python_version(),
+        "scikit_learn": sklearn.__version__,
     }
     (ROOT / "results" / "final_test.json").write_text(json.dumps(out, indent=2))
     print(json.dumps({k: v for k, v in out.items() if k != "per_label_f1_test"}, indent=2))
