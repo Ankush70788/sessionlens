@@ -109,3 +109,11 @@ def test_distress_score_and_flag_agree():
     sc = m.scores(["I am so scared of tomorrow", "Thanks, that was a lovely day", "ok", "I miss her so much"])
     assert ((sc["distress"] >= 0.5) == (sc["flag"] == 1)).all()
     assert sc["flag"][0] == 1 and sc["flag"][1] == 0
+
+
+def test_saved_model_does_not_contain_the_embedding_network():
+    from sessionlens.model import Config, EmotionModel
+    m = EmotionModel(Config(embedder="BAAI/bge-small-en-v1.5"))
+    m._encoder = object()  # stands in for the loaded network
+    assert "_encoder" not in m.__getstate__()
+    assert m._encoder is not None  # the live object keeps it

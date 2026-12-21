@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import os
 import time
+from contextlib import asynccontextmanager
 from functools import lru_cache
 from pathlib import Path
 
@@ -18,12 +19,19 @@ from .session import analyze, draft_note
 MODEL_PATH = Path(os.environ.get("SESSIONLENS_MODEL",
                                  Path(__file__).resolve().parent.parent / "models" / "sessionlens.joblib"))
 
-app = FastAPI(title="SessionLens", version="0.1.0")
-
-
 @lru_cache(maxsize=1)
 def get_model() -> EmotionModel:
     return EmotionModel.load(MODEL_PATH)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    # Load the model and the embedding network at startup, so the first request is not slow.
+    get_model().scores(["warm up"])
+    yield
+
+
+app = FastAPI(title="SessionLens", version="0.2.0", lifespan=lifespan)
 
 
 class SessionIn(BaseModel):
