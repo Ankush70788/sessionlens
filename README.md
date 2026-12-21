@@ -11,12 +11,12 @@ pre-note for the therapist to review. It is a note-taking aid, **not** a diagnos
 $ python -m sessionlens.cli examples/demo_session.txt
 ## Session pre-note (auto-draft, review before saving)
 - Client turns analysed: 6
-- Most expressed emotions: approval (2), admiration (1), fear (1), caring (1), disappointment (1)
-- Distress signal: mean 0.55; first half 0.80, second half 0.30 (eased)
+- Most expressed emotions: approval (3), disappointment (2), nervousness (1), fear (1), remorse (1)
+- Distress signal: mean 0.51; first half 0.87, second half 0.15 (eased)
 ### Moments to revisit
-- Turn 1: "Honestly not great. I barely slept and I keep worrying that I'll mess up the presentation on Friday." (possible nervousness; labels: admiration)
+- Turn 1: "Honestly not great. I barely slept and I keep worrying that I'll mess up the presentation on Friday." (possible nervousness; labels: disappointment, nervousness)
 - Turn 3: "That everyone will see I don't know what I'm doing. I feel like a fraud and I'm scared of being found out." (possible fear; labels: fear)
-- Turn 5: "After my dad passed last year I stopped caring about work ..." (possible disappointment; labels: caring, disappointment, sadness)
+- Turn 5: "After my dad passed last year I stopped caring about work ..." (possible disappointment; labels: disappointment, remorse, sadness)
 ```
 (`examples/demo_session.txt` is a short synthetic transcript written for this demo.)
 
@@ -24,13 +24,13 @@ $ python -m sessionlens.cli examples/demo_session.txt
 
 | Metric | SessionLens | Reference |
 |---|---|---|
-| Macro-F1, 28 emotions | **0.483** (v5: 0.473) | BERT-base in the GoEmotions paper: 0.46 |
-| Macro-F1, Ekman 6 + neutral | **0.595** (v5: 0.590) | BERT-base in the paper: 0.64 |
-| Distress recall / precision / F2 | **0.725 / 0.394 / 0.621** (v5: 0.560 / 0.616 / 0.570) | — |
-| Single-utterance latency p50 / p95 | **1.6 ms / 1.8 ms** | Apple M-series, 10 CPUs, no GPU |
-| Batch throughput | **~17,000 utterances/s** | |
-| `/v1/session` for the 12-line demo (p50) | **2.5 ms** | one feature pass per request |
-| Training time / model size | 46 s / 33 MB | |
+| Macro-F1, 28 emotions | **0.504** (Phase 1: 0.483, v5: 0.473) | BERT-base in the GoEmotions paper: 0.46 |
+| Macro-F1, Ekman 6 + neutral | **0.607** (Phase 1: 0.595, v5: 0.590) | BERT-base in the paper: 0.64 |
+| Distress recall / precision / F2 | **0.799 / 0.407 / 0.670** (Phase 1: 0.725 / 0.394 / 0.621; v5: 0.560 / 0.616 / 0.570) | — |
+| Single-utterance latency p50 / p95 | **6.8 ms / 8.4 ms** (Phase 1: 1.6 ms) | Apple M-series, 10 CPUs, embedder on CPU |
+| Batch throughput | **~700 utterances/s** on CPU (Phase 1: ~17,000) | the embedder dominates |
+| `/v1/session` for the 12-line demo (p50) | **14.9 ms** | one feature pass per request |
+| Training time / size | 5.4 min (embeddings on Apple GPU) / 33 MB model + 130 MB embedder | |
 
 The distress flag is tuned for **F2**, which counts recall twice as much as precision: for a
 note-taking aid, a missed distressed moment costs more than one extra line for the therapist to
@@ -90,6 +90,33 @@ bootstrap resamples of dev** (so a gain of 0.005 that is really noise is not kep
 
 Full numbers: [`results/phase1.json`](results/phase1.json).
 
+## Phase 2: sentence embeddings (meaning, not just words)
+
+TF-IDF only sees words: "I barely slept and I keep worrying" and "insomnia is wrecking me" share
+none, yet a sentence-embedding model scores them 0.50 similar (vs 0.13 for an unrelated sentence).
+`scripts/phase2.py` tries three embedders, alone, blended with the TF-IDF model, and concatenated with
+its features. **Every setting was chosen on 5-fold out-of-fold train predictions**, and only the one
+finalist was scored on dev against Phase 1, with the same bootstrap rule.
+
+| System (dev) | Macro-F1 (28) | EmpatheticDialogues AUROC |
+|---|---|---|
+| Phase 1 (TF-IDF) | 0.499 | 0.706 |
+| MiniLM-L6 / bge-small / mpnet-base, alone | 0.387 / 0.427 / 0.358 | 0.817 / 0.868 / 0.877 |
+| TF-IDF + bge-small, probabilities blended | 0.504 | 0.786 |
+| **TF-IDF + bge-small, features concatenated** (finalist) | **0.511** | **0.849** |
+
+Finalist against Phase 1 on dev (paired bootstrap, 1,000 resamples):
+- **Distress: kept.** Dev F2 +0.022 (better in 96% of resamples); EmpatheticDialogues F2
+  0.643 → 0.710 (100%), with **precision 0.63 → 0.79 and recall 0.65 → 0.69 together**.
+- **Emotion labels: +0.012 macro-F1, but better in only 94% of resamples (95% CI −0.003 to +0.028)**,
+  so the gain is not statistically confirmed. The same model is used for labels anyway: there is no
+  sign it is worse, and one model is simpler than two.
+- Embeddings alone rank distress far better than TF-IDF (AUROC 0.87 vs 0.71) but are weaker on the 28
+  fine labels, which depend on specific words; together they beat either one.
+- Cost: about 5 ms more per utterance on CPU, PyTorch as a dependency, and a 130 MB download on first use.
+
+Full numbers: [`results/phase2.json`](results/phase2.json).
+
 ## Does it work on therapy-style speech?
 
 GoEmotions is Reddit comments, so the model is also scored on three conversational sets. They are
@@ -98,18 +125,18 @@ used only for evaluation, never for training, and each is split once by conversa
 
 | Set | What is scored | n | Precision | Recall | F1 | AUROC |
 |---|---|---|---|---|---|---|
-Distress, v5 → current model. Dev halves; the locked test halves were scored once for this release.
+Distress on the locked **test** halves, each scored once per release (dev halves in `results/`).
 
-| Set | What is scored | n (dev / test) | v5 dev P / R | Current dev P / R / F1 | Current **test** P / R / F1 |
+| Set | What is scored | n | v5 P / R | Phase 1 P / R / F1 | **Phase 2 P / R / F1** |
 |---|---|---|---|---|---|
-| EmpatheticDialogues | distress in the speaker's opening line | 1,923 / 1,764 | 0.816 / 0.392 | 0.645 / **0.637** / 0.641 | 0.622 / **0.617** / 0.620 |
-| ESConv | distress in the seeker's own problem description | 504 / 511 | — / 0.466 | — / **0.746** / — | — / **0.730** / — |
+| EmpatheticDialogues | distress in the speaker's opening line | 1,764 | 0.82 / 0.39 (dev) | 0.62 / 0.62 / 0.62 | **0.79 / 0.68 / 0.73** |
+| ESConv | distress in the seeker's own problem description | 511 | — / 0.47 (dev) | — / 0.73 / — | **— / 0.83 / —** |
 | AnnoMI | client turns, hand-labelled | pending | | | |
 
-- **The domain gap shrank:** recall on conversational speech went from about 0.4 to about 0.62–0.75.
-  Precision is about 0.63, so roughly one flag in three is a false alarm.
+- **The domain gap mostly closed:** on conversational speech the model now catches about 7 in 10
+  distressed openings (8 in 10 ESConv problem descriptions), and about 4 in 5 flags are right.
 - **The session trend is still weak.** Every ESConv seeker reported feeling better by the end; the
-  model says "eased" for about 75% of them, but the size of the drop it measures does not track the
+  model says "eased" for about 80% of them, but the size of the drop it measures does not track the
   size the seeker reported (Spearman about 0). This set can't test a session that gets worse.
 - EmpatheticDialogues labels come from the conversation's emotion (e.g. *afraid, sad, guilty* =
   distress; *joyful, grateful, proud* = none); anger, disgust and ambiguous emotions are left out.
@@ -124,9 +151,10 @@ python scripts/eval_domain.py --split test   # locked half: releases only
 ## Design
 
 ```
-transcript ──parse──> client turns ──TF-IDF (word 1-2g + char 2-5g)──> 28 one-vs-rest LR heads
-                                                                        │ per-label thresholds
-                    pre-note <── timeline, distress trend, flagged turns ┘
+transcript ──parse──> client turns ──┬─ TF-IDF (word 1-2g + char 2-5g) ─┬─> 28 one-vs-rest LR heads
+                                     └─ bge-small sentence embedding ───┘    │ per-label thresholds
+                                                                              │ + distress flag (F2)
+                    pre-note <── timeline, distress trend, flagged turns ─────┘
 ```
 
 - `sessionlens/model.py` features, classifier, threshold tuning
@@ -135,7 +163,7 @@ transcript ──parse──> client turns ──TF-IDF (word 1-2g + char 2-5g)�
 - `sessionlens/domain_data.py` loaders and dev/test splits for the therapy-style eval sets
 - `scripts/eval_domain.py`, `scripts/label_annomi.py` therapy-style evaluation and hand labelling
 - `scripts/iterate.py`, `scripts/ensemble_check.py` the experiments above
-- `scripts/phase1.py` the Phase 1 experiments (bootstrap-judged)
+- `scripts/phase1.py`, `scripts/phase2.py` the Phase 1 and 2 experiments (bootstrap-judged)
 - `scripts/train_final.py` trains the selected model on train + dev, scores test, benchmarks latency
 
 "Distress" = any of fear, nervousness, sadness, grief, remorse, disappointment, embarrassment.
@@ -146,7 +174,7 @@ A flagged turn names its *distress cue*: the distress emotion furthest above its
 ```bash
 pip install -r requirements.txt   # Python 3.12; scikit-learn is pinned (the model is a pickle)
 python scripts/download_data.py      # GoEmotions + the therapy-style eval sets
-python scripts/train_final.py        # ~1 min on a laptop CPU
+SESSIONLENS_DEVICE=mps python scripts/train_final.py   # ~5 min; drop the variable on non-Apple CPUs (slower)
 python -m sessionlens.cli examples/demo_session.txt
 uvicorn sessionlens.api:app --port 8000
 pytest -q
@@ -154,18 +182,22 @@ pytest -q
 
 ## Limitations and next steps
 
-- **Domain gap.** GoEmotions is Reddit comments, not clinical speech. Phase 1 raised recall on
-  conversational speech to about 0.62–0.75 (the demo's "I barely slept and I keep worrying" is now
-  flagged), but the emotion labels can still be off: that turn is labelled "admiration". Sentence
-  embeddings or a small transformer (Phase 2–3) are the next step.
-- **More false alarms by design.** Tuning for recall means about one flag in three is a false alarm.
+- **Domain gap.** GoEmotions is Reddit comments, not clinical speech. With sentence embeddings the
+  model catches about 7 in 10 distressed openings in everyday conversation, but it has still never
+  been scored on real therapy sessions (AnnoMI labels pending).
+- **False alarms by design.** The flag is tuned for recall: about 1 in 5 flags on conversational
+  data, and more on Reddit text, is a false alarm.
+- **Heavier than before.** PyTorch is a dependency, the embedder (130 MB) is downloaded from Hugging
+  Face on first use, and CPU throughput fell from ~17,000 to ~700 utterances/s. Exporting the
+  embedder to ONNX would cut both.
 - **Session trend** does not yet track how much a client's distress actually changed.
 - **Text only.** Real sessions carry signal in voice and face. A natural extension is late fusion
   with prosody features from audio.
-- Rare emotions are weak (relief F1 0.07, grief 0.40) because they have very few training examples.
+- Rare emotions are still the weakest (relief F1 0.31, grief 0.42; Phase 1: 0.07, 0.40) because they
+  have very few training examples.
 - Any clinical use needs consent, privacy review and a clinician in the loop.
 
-Data: GoEmotions (Demszky et al., ACL 2020), Apache-2.0, for training. Evaluation only:
+Embedder: BAAI/bge-small-en-v1.5 (MIT). Data: GoEmotions (Demszky et al., ACL 2020), Apache-2.0, for training. Evaluation only:
 EmpatheticDialogues (Rashkin et al., ACL 2019) and ESConv (Liu et al., ACL 2021), both CC BY-NC 4.0,
 non-commercial use only; AnnoMI (Wu et al., ICASSP 2022), described as public domain in its paper.
 None of these files are committed; the AnnoMI labels file holds ids and labels only.
