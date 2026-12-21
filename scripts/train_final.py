@@ -1,8 +1,12 @@
 """Train the selected config, score the untouched test split once, benchmark latency, save.
 
-Selected (Phase 1, see results/phase1.json): v5 features and C=2, per-label thresholds tuned on
-5-fold out-of-fold predictions, a distress flag tuned for F2 (recall first), trained on
-train + dev (dev is no longer needed for tuning, so it becomes training data)."""
+Selected:
+- Phase 1 (results/phase1.json): v5 TF-IDF features and C=2, per-label thresholds tuned on 5-fold
+  out-of-fold predictions, a distress flag tuned for F2 (recall first), trained on train + dev.
+- Phase 2 (results/phase2.json): bge-small sentence embeddings appended to the TF-IDF features.
+
+Training embeds ~49k texts: set SESSIONLENS_DEVICE=mps (Apple) or cuda to make that faster.
+Latency is always measured with the embedder on CPU."""
 from __future__ import annotations
 
 import json
@@ -23,7 +27,8 @@ from sessionlens.metrics import evaluate, per_label_f1  # noqa: E402
 from sessionlens.model import Config, EmotionModel  # noqa: E402
 
 SELECTED = Config(char_ngrams=(2, 5), tune_thresholds=True, C=2.0, threshold_source="oof",
-                  distress_mode="ratio", distress_beta=2.0)
+                  distress_mode="ratio", distress_beta=2.0,
+                  embedder="BAAI/bge-small-en-v1.5", embed_alpha=1.0)
 
 
 def main():
@@ -41,6 +46,9 @@ def main():
     test["distress_f2"] = round(float(fbeta_score(to_distress(te_y), sc["flag"], beta=2)), 4)
 
     # Latency: single utterance (p50 / p95) and batched throughput.
+    if os.environ.get("SESSIONLENS_DEVICE", "cpu") != "cpu":  # benchmark on CPU
+        model._encoder = None
+        os.environ["SESSIONLENS_DEVICE"] = "cpu"
     sample = te_x[:500]
     for t in sample[:20]:
         model.predict([t])
