@@ -2,6 +2,7 @@
 with per-label decision thresholds tuned on the dev split."""
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass, field
 
@@ -65,6 +66,10 @@ class Config:
     #            one cut-off tuned for F-beta (distress_beta=2 favours recall)
     distress_mode: str = "any_label"
     distress_beta: float = 1.0
+    # Optional sentence-embedding model (Hugging Face id), appended to the TF-IDF features as
+    # embed_alpha * embedding. Gives the linear model meaning, not just words (Phase 2).
+    embedder: str | None = None
+    embed_alpha: float = 1.0
 
 
 _D_IDX = [EMOTIONS.index(e) for e in DISTRESS]
@@ -79,8 +84,25 @@ class EmotionModel:
         # Models saved before an option existed have no such field: fall back to the old behaviour.
         return getattr(self.cfg, name, default)
 
+    def __getstate__(self):
+        # The embedding network is not pickled: it is re-loaded from the Hugging Face cache by name.
+        state = self.__dict__.copy()
+        state.pop("_encoder", None)
+        return state
+
+    def _embed(self, texts) -> np.ndarray:
+        """Unit-length sentence embeddings of the RAW texts (the embedder has its own tokenizer).
+        Device: SESSIONLENS_DEVICE (e.g. "mps" or "cuda" to train faster), default "cpu"."""
+        if getattr(self, "_encoder", None) is None:
+            from sentence_transformers import SentenceTransformer  # heavy import: only when needed
+            self._encoder = SentenceTransformer(self.cfg.embedder,
+                                                device=os.environ.get("SESSIONLENS_DEVICE", "cpu"))
+        return self._encoder.encode(list(texts), batch_size=64, normalize_embeddings=True,
+                                    show_progress_bar=False).astype(np.float32)
+
     def _feats(self, texts, fit=False):
-        texts = [normalize(t) for t in texts]
+        raw = list(texts)
+        texts = [normalize(t) for t in raw]
         if fit:
             self.word_vec = TfidfVectorizer(ngram_range=self.cfg.word_ngrams, min_df=self.cfg.min_df,
                                             max_features=self.cfg.max_features_word,
@@ -98,6 +120,8 @@ class EmotionModel:
             mats = [self.word_vec.transform(self._word_texts(texts))]
             if self.char_vec is not None:
                 mats.append(self.char_vec.transform(texts))
+        if self._opt("embedder", None):
+            mats.append(sparse.csr_matrix(self._opt("embed_alpha", 1.0) * self._embed(raw)))
         X = sparse.hstack(mats).tocsr()
         X.sum_duplicates()
         X.sort_indices()
