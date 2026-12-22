@@ -95,8 +95,13 @@ class EmotionModel:
         Device: SESSIONLENS_DEVICE (e.g. "mps" or "cuda" to train faster), default "cpu"."""
         if getattr(self, "_encoder", None) is None:
             from sentence_transformers import SentenceTransformer  # heavy import: only when needed
-            self._encoder = SentenceTransformer(self.cfg.embedder,
-                                                device=os.environ.get("SESSIONLENS_DEVICE", "cpu"))
+            device = os.environ.get("SESSIONLENS_DEVICE", "cpu")
+            try:
+                # Use the local Hugging Face cache without contacting the Hub (no network call,
+                # nothing leaves the machine once the model has been downloaded).
+                self._encoder = SentenceTransformer(self.cfg.embedder, device=device, local_files_only=True)
+            except Exception:  # first use on this machine: download it (~130 MB) once
+                self._encoder = SentenceTransformer(self.cfg.embedder, device=device)
         return self._encoder.encode(list(texts), batch_size=64, normalize_embeddings=True,
                                     show_progress_bar=False).astype(np.float32)
 
