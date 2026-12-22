@@ -1,0 +1,134 @@
+{
+  "protocol": "finalist chosen on ED dev quarter A; judged once on ED dev quarter B and GoEmotions dev by paired bootstrap; keep if ED-B F2 better in >= 95% and GoEmotions dev F2 better in >= 5%",
+  "ed_quarters": {
+    "A": 961,
+    "B": 962
+  },
+  "embedding_head_C_by_oof_auroc": 4.0,
+  "blend_weight_oof": 0.9,
+  "blend_weight_ed_a": 0.1,
+  "candidates": {
+    "R  current: ratio score, cut-off on OOF (Reddit)": {
+      "tuned_on": "OOF train",
+      "threshold": 0.4,
+      "ed_A_f2": 0.7279,
+      "ed_B_f2": 0.6913,
+      "ed_B_precision": 0.7663,
+      "ed_B_recall": 0.6748,
+      "ed_B_auroc": 0.832,
+      "goemotions_dev_f2": 0.672,
+      "goemotions_dev_precision": 0.4018,
+      "goemotions_dev_recall": 0.8078,
+      "esconv_recall": 0.8353
+    },
+    "R' ratio score, cut-off on ED-A": {
+      "tuned_on": "ED-A",
+      "threshold": 0.08,
+      "ed_A_f2": 0.8653,
+      "ed_B_f2": 0.8421,
+      "ed_B_precision": 0.5707,
+      "ed_B_recall": 0.9558,
+      "ed_B_auroc": 0.832,
+      "goemotions_dev_f2": 0.5076,
+      "goemotions_dev_precision": 0.1732,
+      "goemotions_dev_recall": 0.9816,
+      "esconv_recall": 0.9722
+    },
+    "H1 distress head on TF-IDF | bge-small, cut-off on OOF": {
+      "tuned_on": "OOF train",
+      "threshold": 0.12,
+      "ed_A_f2": 0.7406,
+      "ed_B_f2": 0.7101,
+      "ed_B_precision": 0.7683,
+      "ed_B_recall": 0.6969,
+      "ed_B_auroc": 0.8335,
+      "goemotions_dev_f2": 0.6845,
+      "goemotions_dev_precision": 0.4443,
+      "goemotions_dev_recall": 0.7914,
+      "esconv_recall": 0.8294
+    },
+    "H1' distress head on TF-IDF | bge-small, cut-off on ED-A": {
+      "tuned_on": "ED-A",
+      "threshold": 0.02,
+      "ed_A_f2": 0.8633,
+      "ed_B_f2": 0.8366,
+      "ed_B_precision": 0.5806,
+      "ed_B_recall": 0.9403,
+      "ed_B_auroc": 0.8335,
+      "goemotions_dev_f2": 0.5377,
+      "goemotions_dev_precision": 0.1933,
+      "goemotions_dev_recall": 0.9693,
+      "esconv_recall": 0.9742
+    },
+    "H2 distress head on bge-small only (C=4), cut-off on OOF": {
+      "tuned_on": "OOF train",
+      "threshold": 0.12,
+      "ed_A_f2": 0.7806,
+      "ed_B_f2": 0.7223,
+      "ed_B_precision": 0.7862,
+      "ed_B_recall": 0.708,
+      "ed_B_auroc": 0.8471,
+      "goemotions_dev_f2": 0.6219,
+      "goemotions_dev_precision": 0.3612,
+      "goemotions_dev_recall": 0.7587,
+      "esconv_recall": 0.8135
+    },
+    "H2' distress head on bge-small only (C=4), cut-off on ED-A": {
+      "tuned_on": "ED-A",
+      "threshold": 0.03,
+      "ed_A_f2": 0.8741,
+      "ed_B_f2": 0.8426,
+      "ed_B_precision": 0.6513,
+      "ed_B_recall": 0.9093,
+      "ed_B_auroc": 0.8471,
+      "goemotions_dev_f2": 0.5265,
+      "goemotions_dev_precision": 0.1897,
+      "goemotions_dev_recall": 0.9468,
+      "esconv_recall": 0.9524
+    },
+    "B  blend 0.9*H1 + 0.1*H2, weight and cut-off on OOF": {
+      "tuned_on": "OOF train",
+      "threshold": 0.12,
+      "ed_A_f2": 0.7421,
+      "ed_B_f2": 0.712,
+      "ed_B_precision": 0.7689,
+      "ed_B_recall": 0.6991,
+      "ed_B_auroc": 0.8379,
+      "goemotions_dev_f2": 0.6825,
+      "goemotions_dev_precision": 0.4403,
+      "goemotions_dev_recall": 0.7914,
+      "esconv_recall": 0.8373
+    },
+    "B' blend 0.1*H1 + 0.9*H2, weight and cut-off on ED-A": {
+      "tuned_on": "ED-A",
+      "threshold": 0.02,
+      "ed_A_f2": 0.8747,
+      "ed_B_f2": 0.8476,
+      "ed_B_precision": 0.6043,
+      "ed_B_recall": 0.9425,
+      "ed_B_auroc": 0.8482,
+      "goemotions_dev_f2": 0.4922,
+      "goemotions_dev_precision": 0.1642,
+      "goemotions_dev_recall": 0.9836,
+      "esconv_recall": 0.9742
+    }
+  },
+  "finalist": "B' blend 0.1*H1 + 0.9*H2, weight and cut-off on ED-A",
+  "ed_B_f2_vs_current": {
+    "delta": 0.1559,
+    "ci95": [
+      0.1197,
+      0.193
+    ],
+    "p_better": 1.0
+  },
+  "goemotions_dev_f2_vs_current": {
+    "delta": -0.1792,
+    "ci95": [
+      -0.2081,
+      -0.1487
+    ],
+    "p_better": 0.0
+  },
+  "decision": "dropped"
+}

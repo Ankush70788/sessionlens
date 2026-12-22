@@ -117,6 +117,32 @@ Finalist against Phase 1 on dev (paired bootstrap, 1,000 resamples):
 
 Full numbers: [`results/phase2.json`](results/phase2.json).
 
+## Phase 2b: a dedicated distress detector? (nothing kept)
+
+`scripts/phase2b.py` tried dedicated yes/no distress models (on the concatenated features, on the
+embedding alone, and blends), with the cut-off tuned either on Reddit out-of-fold predictions or on
+conversational data. The EmpatheticDialogues (ED) dev half was split into quarter A (to choose) and
+quarter B (to judge once); test halves were not touched.
+
+| Candidate | ED-B precision / recall / F2 | GoEmotions dev precision / recall / F2 |
+|---|---|---|
+| **Current flag** (ratio score, cut-off on Reddit OOF) | 0.77 / 0.68 / 0.69 | 0.40 / 0.81 / 0.67 |
+| Distress head on all features, cut-off on Reddit OOF | 0.77 / 0.70 / 0.71 | 0.44 / 0.79 / 0.68 |
+| Distress head on embedding only, cut-off on Reddit OOF | 0.79 / 0.71 / 0.72 | 0.36 / 0.76 / 0.62 |
+| Blend 0.1 / 0.9, weight and cut-off on ED-A (finalist) | 0.60 / 0.94 / 0.85 | **0.16** / 0.98 / 0.49 |
+
+- The finalist won on ED-B (F2 +0.16) but **collapsed on GoEmotions** (precision 0.40 → 0.16), so it
+  was dropped. The reason is the base rate: ED is **48% distress** by construction (neutral and
+  ambiguous conversations are left out), GoEmotions is 9%. A recall-tuned cut-off learned on a set
+  that is half distress flags almost anything that is not clearly positive. **Lesson: ED is fine for
+  ranking (AUROC) and for comparing systems, but not for tuning a cut-off.**
+- A dedicated head on all features is slightly better on both sets (+0.02 F2), but it was not the
+  pre-registered finalist, so it is a hypothesis for a later round, not a result.
+- Also in this phase: the embedder now loads from the local cache **without contacting Hugging Face**
+  (the API and CLI work with networking blocked once the model has been downloaded).
+
+Full numbers: [`results/phase2b.json`](results/phase2b.json).
+
 ## Does it work on therapy-style speech?
 
 GoEmotions is Reddit comments, so the model is also scored on three conversational sets. They are
