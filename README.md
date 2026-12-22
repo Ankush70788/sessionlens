@@ -149,8 +149,6 @@ GoEmotions is Reddit comments, so the model is also scored on three conversation
 used only for evaluation, never for training, and each is split once by conversation into a
 **dev half** (to compare ideas) and a **locked test half** (scored only for a release).
 
-| Set | What is scored | n | Precision | Recall | F1 | AUROC |
-|---|---|---|---|---|---|---|
 Distress on the locked **test** halves, each scored once per release (dev halves in `results/`).
 
 | Set | What is scored | n | v5 P / R | Phase 1 P / R / F1 | **Phase 2 P / R / F1** |
