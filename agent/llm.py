@@ -1,0 +1,252 @@
+"""The model interface: one method, `complete`, that every provider implements.
+
+The loop never talks to Gemini or Ollama directly. It speaks this small, provider-neutral format
+(Message, ToolCall, ModelResponse), and each provider translates it to and from its own API.
+That is what lets you swap Gemini for a local model when the free tier runs out.
+"""
+from __future__ import annotations
+
+import itertools
+import json
+import os
+import time
+from dataclasses import dataclass, field
+from typing import Any, Callable, Protocol
+
+import httpx
+
+
+@dataclass
+class ToolCall:
+    id: str
+    name: str
+    args: dict
+
+
+@dataclass
+class Message:
+    """One entry of the conversation.
+
+    role "user": the task (or any human text).
+    role "assistant": what the model said, and the tools it asked for.
+    role "tool": the result of one tool call, matched to it by tool_call_id.
+    """
+    role: str
+    text: str = ""
+    tool_calls: list[ToolCall] = field(default_factory=list)
+    tool_call_id: str | None = None
+    tool_name: str | None = None
+    is_error: bool = False
+    raw: Any = None  # the provider's own form of an assistant turn, sent back unchanged
+
+
+@dataclass
+class ToolSpec:
+    """What the model is told about a tool: a name, what it does, and a JSON schema for its args."""
+    name: str
+    description: str
+    parameters: dict
+
+
+@dataclass
+class ModelResponse:
+    text: str
+    tool_calls: list[ToolCall]
+    usage: dict = field(default_factory=dict)  # {"input_tokens": int, "output_tokens": int}
+    raw: Any = None
+
+
+class Model(Protocol):
+    def complete(self, system: str, messages: list[Message], tools: list[ToolSpec]) -> ModelResponse: ...
+
+
+class ModelError(RuntimeError):
+    pass
+
+
+_ids = itertools.count(1)
+
+
+def new_call_id() -> str:
+    return f"call_{next(_ids)}"
+
+
+# --------------------------------------------------------------------------------------------
+# Fake model: a scripted stand-in, so the loop can be tested without a network or an API key.
+# --------------------------------------------------------------------------------------------
+
+Step = ModelResponse | Callable[[list[Message]], ModelResponse]
+
+
+class FakeModel:
+    """Plays back a script of responses. A script entry may be a function of the conversation so
+    far, which lets a test react to a tool result. Every call is recorded in `seen`."""
+
+    def __init__(self, script: list[Step]):
+        self.script = list(script)
+        self.seen: list[list[Message]] = []
+
+    def complete(self, system, messages, tools):
+        self.seen.append(list(messages))
+        if not self.script:
+            raise ModelError("FakeModel script ran out")
+        step = self.script.pop(0)
+        return step(messages) if callable(step) else step
+
+
+def say(text: str) -> ModelResponse:
+    return ModelResponse(text=text, tool_calls=[])
+
+
+def call(name: str, **args) -> ModelResponse:
+    return ModelResponse(text="", tool_calls=[ToolCall(new_call_id(), name, args)])
+
+
+# --------------------------------------------------------------------------------------------
+# Shared HTTP helper: retries on rate limits and server errors, with exponential backoff.
+# --------------------------------------------------------------------------------------------
+
+RETRY_STATUS = {429, 500, 502, 503, 504}
+
+
+def post_json(url: str, body: dict, headers: dict, timeout: float, retries: int = 5,
+              sleep: Callable[[float], None] = time.sleep) -> dict:
+    delay = 2.0
+    for attempt in range(retries + 1):
+        try:
+            r = httpx.post(url, json=body, headers=headers, timeout=timeout)
+        except httpx.TransportError as e:
+            if attempt == retries:
+                raise ModelError(f"network error: {e}") from e
+        else:
+            if r.status_code == 200:
+                return r.json()
+            if r.status_code not in RETRY_STATUS or attempt == retries:
+                raise ModelError(f"HTTP {r.status_code}: {r.text[:500]}")
+        sleep(delay)
+        delay = min(delay * 2, 60.0)
+    raise ModelError("unreachable")
+
+
+# --------------------------------------------------------------------------------------------
+# Gemini (REST generateContent).
+# --------------------------------------------------------------------------------------------
+
+def to_gemini_contents(messages: list[Message]) -> list[dict]:
+    """Gemini has two roles, "user" and "model". Tool results are "user" turns made of
+    functionResponse parts, and all results for one model turn go into a single user turn."""
+    contents: list[dict] = []
+    for m in messages:
+        if m.role == "user":
+            contents.append({"role": "user", "parts": [{"text": m.text}]})
+        elif m.role == "assistant":
+            if m.raw is not None:  # echo the model's own parts back (keeps thought signatures)
+                contents.append({"role": "model", "parts": m.raw})
+                continue
+            parts = [{"text": m.text}] if m.text else []
+            parts += [{"functionCall": {"name": c.name, "args": c.args}} for c in m.tool_calls]
+            contents.append({"role": "model", "parts": parts})
+        elif m.role == "tool":
+            key = "error" if m.is_error else "output"
+            part = {"functionResponse": {"name": m.tool_name, "response": {key: m.text}}}
+            prev = contents[-1] if contents else None
+            if prev and prev["role"] == "user" and all("functionResponse" in p for p in prev["parts"]):
+                prev["parts"].append(part)
+            else:
+                contents.append({"role": "user", "parts": [part]})
+    return contents
+
+
+def from_gemini_response(data: dict) -> ModelResponse:
+    cands = data.get("candidates") or []
+    if not cands:
+        raise ModelError(f"no candidates: {json.dumps(data)[:500]}")
+    parts = (cands[0].get("content") or {}).get("parts") or []
+    text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
+    calls = [ToolCall(p["functionCall"].get("id") or new_call_id(), p["functionCall"]["name"],
+                      p["functionCall"].get("args") or {})
+             for p in parts if "functionCall" in p]
+    u = data.get("usageMetadata") or {}
+    usage = {"input_tokens": u.get("promptTokenCount", 0),
+             "output_tokens": u.get("candidatesTokenCount", 0) + u.get("thoughtsTokenCount", 0)}
+    return ModelResponse(text=text, tool_calls=calls, usage=usage, raw=parts)
+
+
+class GeminiModel:
+    URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+
+    def __init__(self, model: str | None = None, api_key: str | None = None, timeout: float = 120):
+        self.model = model or os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+        self.api_key = api_key or os.environ.get("GEMINI_API_KEY")
+        if not self.api_key:
+            raise ModelError("GEMINI_API_KEY is not set (put it in .env)")
+        self.timeout = timeout
+
+    def complete(self, system, messages, tools):
+        body: dict = {"contents": to_gemini_contents(messages)}
+        if system:
+            body["systemInstruction"] = {"parts": [{"text": system}]}
+        if tools:
+            body["tools"] = [{"functionDeclarations": [
+                {"name": t.name, "description": t.description, "parameters": t.parameters}
+                for t in tools]}]
+        data = post_json(self.URL.format(model=self.model), body,
+                         {"x-goog-api-key": self.api_key}, self.timeout)
+        return from_gemini_response(data)
+
+
+# --------------------------------------------------------------------------------------------
+# Ollama (local, /api/chat).
+# --------------------------------------------------------------------------------------------
+
+def to_ollama_messages(system: str, messages: list[Message]) -> list[dict]:
+    out = [{"role": "system", "content": system}] if system else []
+    for m in messages:
+        if m.role == "user":
+            out.append({"role": "user", "content": m.text})
+        elif m.role == "assistant":
+            msg: dict = {"role": "assistant", "content": m.text}
+            if m.tool_calls:
+                msg["tool_calls"] = [{"function": {"name": c.name, "arguments": c.args}}
+                                     for c in m.tool_calls]
+            out.append(msg)
+        elif m.role == "tool":
+            content = f"ERROR: {m.text}" if m.is_error else m.text
+            out.append({"role": "tool", "content": content, "tool_name": m.tool_name})
+    return out
+
+
+def from_ollama_response(data: dict) -> ModelResponse:
+    msg = data.get("message") or {}
+    calls = []
+    for c in msg.get("tool_calls") or []:
+        args = c["function"].get("arguments") or {}
+        if isinstance(args, str):
+            args = json.loads(args)
+        calls.append(ToolCall(new_call_id(), c["function"]["name"], args))
+    usage = {"input_tokens": data.get("prompt_eval_count", 0),
+             "output_tokens": data.get("eval_count", 0)}
+    return ModelResponse(text=msg.get("content", ""), tool_calls=calls, usage=usage)
+
+
+class OllamaModel:
+    def __init__(self, model: str | None = None, host: str | None = None, timeout: float = 600):
+        self.model = model or os.environ.get("OLLAMA_MODEL", "qwen3:8b")
+        self.host = (host or os.environ.get("OLLAMA_HOST", "http://localhost:11434")).rstrip("/")
+        self.timeout = timeout
+
+    def complete(self, system, messages, tools):
+        body = {"model": self.model, "stream": False,
+                "messages": to_ollama_messages(system, messages),
+                "tools": [{"type": "function", "function": {
+                    "name": t.name, "description": t.description, "parameters": t.parameters}}
+                    for t in tools]}
+        return from_ollama_response(post_json(f"{self.host}/api/chat", body, {}, self.timeout))
+
+
+def make_model(provider: str, model: str | None = None) -> Model:
+    if provider == "gemini":
+        return GeminiModel(model)
+    if provider == "ollama":
+        return OllamaModel(model)
+    raise ValueError(f"unknown provider {provider!r} (use gemini or ollama)")
