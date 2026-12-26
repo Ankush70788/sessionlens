@@ -10,3 +10,4 @@ data/domain/
 data/cache/
 
 .env
+runs/

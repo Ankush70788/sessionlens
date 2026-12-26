@@ -9,6 +9,7 @@ is built around these few lines.
 """
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -75,33 +76,57 @@ def execute(call: ToolCall, tools: dict[str, Tool]) -> Message:
         return result(f"tool crashed: {type(e).__name__}: {e}", True)
 
 
+def describe(model: Model) -> str:
+    name = getattr(model, "model", None)
+    return f"{type(model).__name__}:{name}" if name else type(model).__name__
+
+
 def run_agent(model: Model, task: str, tools: list[Tool], system: str = DEFAULT_SYSTEM,
-              max_steps: int = 30, on_event: Callable[[str, object], None] | None = None) -> RunResult:
+              max_steps: int = 30, on_event: Callable[[str, dict], None] | None = None) -> RunResult:
     """Run the loop until the model stops asking for tools, or the step budget runs out.
-    One step = one model call plus the tools it asked for."""
+    One step = one model call plus the tools it asked for.
+
+    on_event(kind, payload) is told everything that happens, as plain dicts:
+    run_start, model_call, tool_call, model_error, run_end. Tracing and the live printer are
+    both just listeners; the loop itself does not know about files or screens."""
     emit = on_event or (lambda kind, payload: None)
     by_name = {t.name: t for t in tools}
     specs = [t.spec for t in tools]
     messages = [Message("user", text=task)]
     usage = {"input_tokens": 0, "output_tokens": 0}
+    t_run = time.perf_counter()
+    ms = lambda t0: round((time.perf_counter() - t0) * 1000, 1)  # noqa: E731
+
+    emit("run_start", {"task": task, "system": system, "model": describe(model),
+                       "tools": [t.name for t in tools], "max_steps": max_steps})
+
+    def finish(stop_reason: str, steps: int, final_text: str = "", error: str | None = None):
+        emit("run_end", {"stop_reason": stop_reason, "steps": steps, "usage": dict(usage),
+                         "ms": ms(t_run), "final_text": final_text, "error": error})
+        return RunResult(stop_reason, final_text, steps, messages, usage, error=error)
 
     for step in range(1, max_steps + 1):
+        t0 = time.perf_counter()
         try:
             resp = model.complete(system, messages, specs)
         except ModelError as e:
-            emit("model_error", str(e))
-            return RunResult("model_error", "", step, messages, usage, error=str(e))
+            emit("model_error", {"step": step, "ms": ms(t0), "error": str(e)})
+            return finish("model_error", step, error=str(e))
         for k in usage:
             usage[k] += resp.usage.get(k, 0)
         messages.append(Message("assistant", text=resp.text, tool_calls=resp.tool_calls,
                                 raw=resp.raw))
-        emit("assistant", resp)
+        emit("model_call", {"step": step, "ms": ms(t0), "usage": resp.usage, "text": resp.text,
+                            "tool_calls": [{"id": c.id, "name": c.name, "args": c.args}
+                                           for c in resp.tool_calls]})
 
         if not resp.tool_calls:
-            return RunResult("done", resp.text, step, messages, usage)
+            return finish("done", step, resp.text)
         for c in resp.tool_calls:
+            t0 = time.perf_counter()
             out = execute(c, by_name)
             messages.append(out)
-            emit("tool_result", out)
+            emit("tool_call", {"step": step, "id": c.id, "name": c.name, "args": c.args,
+                               "ms": ms(t0), "is_error": out.is_error, "output": out.text})
 
-    return RunResult("max_steps", "", max_steps, messages, usage)
+    return finish("max_steps", max_steps)

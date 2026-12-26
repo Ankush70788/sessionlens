@@ -203,3 +203,77 @@ def test_post_json_gives_up_on_client_error(monkeypatch):
         400, text="bad request", request=httpx.Request("POST", "http://x")))
     with pytest.raises(ModelError, match="HTTP 400"):
         post_json("http://x", {}, {}, 1, sleep=lambda s: None)
+
+
+# ---- tracing ----------------------------------------------------------------------------
+
+from agent.trace import Tracer, fan_out, load, summarize  # noqa: E402
+from agent.view import render_list, render_run  # noqa: E402
+
+
+def traced_run(ws, tmp_path, script, **kw):
+    tracer = Tracer(tmp_path / "runs")
+    r = run_agent(FakeModel(script), "fix hello", default_tools(ws, allow_run=False),
+                  on_event=tracer, **kw)
+    return r, tracer, load(tracer.dir)
+
+
+def test_trace_records_every_event_in_order(ws, tmp_path):
+    r, tracer, ev = traced_run(ws, tmp_path, [
+        ModelResponse("", [ToolCall("a", "read_file", {"path": "hello.py"}),
+                           ToolCall("b", "read_file", {"path": "missing.py"})],
+                      {"input_tokens": 10, "output_tokens": 3}),
+        ModelResponse("Done.", [], {"input_tokens": 25, "output_tokens": 4}),
+    ])
+    assert [e["kind"] for e in ev] == ["run_start", "model_call", "tool_call", "tool_call",
+                                       "model_call", "run_end"]
+    assert all(e["run_id"] == tracer.run_id for e in ev)
+    assert ev[0]["tools"] == ["read_file", "write_file"] and ev[0]["model"] == "FakeModel"
+    assert ev[2]["step"] == 1 and "print('hi')" in ev[2]["output"]
+    assert ev[3]["is_error"] and ev[-1]["stop_reason"] == "done"
+    assert all(e["ms"] >= 0 for e in ev if "ms" in e)
+
+    s = summarize(ev)
+    assert (s["steps"], s["tool_calls"], s["tool_errors"]) == (2, 2, 1)
+    assert (s["input_tokens"], s["output_tokens"]) == (35, 7)
+    assert s["by_tool"]["read_file"]["errors"] == 1
+
+
+def test_trace_of_failed_runs(ws, tmp_path):
+    _, _, ev = traced_run(ws, tmp_path, [call("read_file", path="hello.py")] * 5, max_steps=2)
+    assert summarize(ev)["stop_reason"] == "max_steps"
+    _, _, ev = traced_run(ws, tmp_path, [])
+    assert ev[-2]["kind"] == "model_error" and summarize(ev)["stop_reason"] == "model_error"
+
+
+def test_unfinished_trace_still_loads(ws, tmp_path):
+    _, tracer, _ = traced_run(ws, tmp_path, [call("read_file", path="hello.py"), say("ok")])
+    lines = tracer.path.read_text().splitlines()
+    tracer.path.write_text("\n".join(lines[:3]) + '\n{"kind": "tool_ca')  # crash mid-write
+    s = summarize(load(tracer.dir))
+    assert s["stop_reason"] == "unfinished" and s["tool_calls"] == 1
+
+
+def test_viewer_renders(ws, tmp_path):
+    _, tracer, ev = traced_run(ws, tmp_path, [call("read_file", path="nope.py"), say("Gave up.")])
+    text = render_run(ev)
+    assert "✗ no such file" in text and "Gave up." in text and "[done] steps=2" in text
+    assert tracer.run_id in render_list(tmp_path / "runs")
+
+
+def test_fan_out_calls_every_listener():
+    seen = []
+    fan_out(lambda k, p: seen.append(("a", k)), None, lambda k, p: seen.append(("b", k)))("x", {})
+    assert seen == [("a", "x"), ("b", "x")]
+
+
+def test_cli_end_to_end_writes_trace(ws, tmp_path, monkeypatch, capsys):
+    from agent import cli
+    script = [call("read_file", path="hello.py"), say("It prints hi.")]
+    monkeypatch.setattr(cli, "make_model", lambda provider, model: FakeModel(script))
+    code = cli.main(["--workspace", str(ws.root), "--runs-dir", str(tmp_path / "runs"),
+                     "what does hello.py print?"])
+    out = capsys.readouterr().out
+    assert code == 0 and "It prints hi." in out and "trace:" in out
+    (run_dir,) = (tmp_path / "runs").iterdir()
+    assert summarize(load(run_dir))["stop_reason"] == "done"
