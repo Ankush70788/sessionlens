@@ -3,17 +3,18 @@
 A tool is a name, a description, a JSON schema for its arguments, and a Python function. The
 model only ever sees the first three; the harness runs the function and sends back the text.
 
-Path checks here are the *second* wall. The first wall, the Docker sandbox, comes in step 3.
-Until then `run` executes on your own machine, so the CLI only offers it behind a flag.
+Path checks here are the *second* wall: they guard read_file and write_file, which run on the
+host. They cannot guard `run`, because a shell command can name any path it likes. That is why
+`run` goes through an executor, and the real one is the Docker sandbox (agent/sandbox).
 """
 from __future__ import annotations
 
-import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
 from .llm import ToolSpec
+from .sandbox import HostExecutor
 
 MAX_OUTPUT_CHARS = 20_000
 
@@ -35,15 +36,22 @@ class Tool:
 class Workspace:
     """The one folder the agent may touch. Every path the model gives is resolved against it."""
 
-    def __init__(self, root: str | Path):
+    def __init__(self, root: str | Path, readonly: tuple[str, ...] = ()):
         self.root = Path(root).resolve()
         if not self.root.is_dir():
             raise ValueError(f"workspace {self.root} is not a directory")
+        self.readonly = [(self.root / d).resolve() for d in readonly]
 
     def resolve(self, rel: str) -> Path:
         p = (self.root / rel).resolve()  # resolve() follows symlinks, so a link out is caught too
         if p != self.root and not p.is_relative_to(self.root):
             raise ToolError(f"path {rel!r} is outside the workspace")
+        return p
+
+    def resolve_writable(self, rel: str) -> Path:
+        p = self.resolve(rel)
+        if any(p == d or p.is_relative_to(d) for d in self.readonly):
+            raise ToolError(f"path {rel!r} is read-only")
         return p
 
 
@@ -82,7 +90,7 @@ def read_file_tool(ws: Workspace) -> Tool:
 
 def write_file_tool(ws: Workspace) -> Tool:
     def fn(args: dict) -> str:
-        p = ws.resolve(args["path"])
+        p = ws.resolve_writable(args["path"])
         if p.is_dir():
             raise ToolError(f"{args['path']} is a directory")
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -98,15 +106,14 @@ def write_file_tool(ws: Workspace) -> Tool:
          "required": ["path", "content"]}), fn)
 
 
-def run_tool(ws: Workspace, max_timeout: int = 300) -> Tool:
+def run_tool(executor, max_timeout: int = 300) -> Tool:
     def fn(args: dict) -> str:
         timeout = min(int(args.get("timeout", 120)), max_timeout)
-        try:
-            r = subprocess.run(args["command"], shell=True, cwd=ws.root, capture_output=True,
-                               text=True, timeout=timeout)
-        except subprocess.TimeoutExpired:
-            raise ToolError(f"command timed out after {timeout}s")
-        out = f"exit code: {r.returncode}\n"
+        r = executor.exec(args["command"], timeout)
+        if r.timed_out:
+            raise ToolError(truncate(f"command timed out after {timeout}s and was killed\n"
+                                     f"{r.stdout}{r.stderr}"))
+        out = f"exit code: {r.exit_code}\n"
         if r.stdout:
             out += f"--- stdout ---\n{r.stdout}"
         if r.stderr:
@@ -122,8 +129,10 @@ def run_tool(ws: Workspace, max_timeout: int = 300) -> Tool:
          "required": ["command"]}), fn)
 
 
-def default_tools(ws: Workspace, allow_run: bool) -> list[Tool]:
+def default_tools(ws: Workspace, allow_run: bool = False, executor=None) -> list[Tool]:
+    """read_file and write_file always; run only if asked for. With allow_run and no executor,
+    commands run on the host: fine for tests, never for a real model on a real task."""
     tools = [read_file_tool(ws), write_file_tool(ws)]
-    if allow_run:
-        tools.append(run_tool(ws))
+    if allow_run or executor is not None:
+        tools.append(run_tool(executor or HostExecutor(ws.root)))
     return tools
