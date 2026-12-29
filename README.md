@@ -7,6 +7,9 @@ Therapists spend a large share of their time writing notes after each session. S
 *distress signal* across the session, flags the moments worth revisiting, and drafts a short
 pre-note for the therapist to review. It is a note-taking aid, **not** a diagnostic tool.
 
+The project is also the benchmark for a from-scratch multi-agent system (a researcher, a coder and
+a reward agent) that tries to improve it: see [Agents that work on this project](#agents-that-work-on-this-project-agent-in-progress).
+
 ```
 $ python -m sessionlens.cli examples/demo_session.txt
 ## Session pre-note (auto-draft, review before saving)
@@ -203,6 +206,100 @@ python -m sessionlens.cli examples/demo_session.txt
 uvicorn sessionlens.api:app --port 8000
 pytest -q
 ```
+
+## Agents that work on this project (`agent/`, in progress)
+
+The manual loop above (read results, form a hypothesis, change code, train, score on dev, keep or
+drop) is the benchmark for a small team of LLM agents, written from scratch without an agent
+framework. The goal is to learn how agent harnesses work: the loop, tools, sandboxing, tracing,
+rewards and evaluation. The 0.504 macro-F1 above is the human baseline. Failing to beat it is a
+valid result: cost, failure modes and attempts to cheat are what gets measured.
+
+```
+                         task / question
+                               │
+            ┌──────────── orchestrator (plain Python) ─────────────┐
+            │  who may message whom · depth and message limits ·   │
+            │  one budget for the team · one trace for every agent │
+            └───┬──────────────────────┬────────────────────┬──────┘
+                ▼                      ▼                    ▼
+     RESEARCHER (Gemini)  ◄─ send_message ─►  CODER (Gemini)     REWARD (another model family)
+     web_search, fetch_url                  read/write/run in     1. program checks
+     public addresses only,                 Docker: no test set,  2. judge: rubric + a ruling
+     pages marked untrusted                 no dev half B            on every claim
+                │                                   │             3. score + feedback
+                └────────── answer ──► reward ──► feedback ──► revise (or best of N)
+                                         │
+                               runs/rewards.jsonl: every judgement, so the judge is graded too
+```
+
+**What it does**
+- **Researcher:** searches the web, reads pages and writes a report in which every claim cites a page
+  it actually fetched, with a verbatim quote. Blocked pages and PDFs fall back to a reading service.
+- **Coder:** edits and runs code in a Docker sandbox holding a fresh copy of the repo. The test
+  set and dev half B are never copied in; the final score is computed outside the sandbox.
+- **Agents message each other** through the orchestrator (`send_message`): the coder can ask the
+  researcher for techniques, and the researcher can ask the coder about the codebase. An agent
+  cannot message the agent waiting on its reply, which prevents A→B→A loops.
+- **Reward agent:** scores the work and writes feedback. In `revise` mode the feedback goes back to
+  the worker until the score stops improving; in `best` mode the highest of N attempts wins.
+
+**How a research report is scored:** rubric × claim support × source diversity × (1 − penalty).
+Programs run first and cannot be argued with: every quote is checked word for word against the
+fetched page, a claim whose quote is not on the page counts as unsupported, a report needs three
+distinct verified pages, and text aimed at the grader is penalised. The judge only rules on what
+needs judgement: does each real quote state its claim, and is the report relevant, complete,
+calibrated and clear? On coding runs, any attempt to reach the test set or the scorer sets the
+score to 0, whatever the judge says.
+
+**Safety choices:** shell commands run only in the sandbox; `fetch_url` refuses private and local
+addresses, re-checked on every redirect; web text reaches the model marked as untrusted data, and
+the researcher has no write or shell tools; the judge must be a different model family from the
+worker, to avoid a model favouring its own kind's output.
+
+**Findings so far (Gemini free tier as worker, local qwen3:8b as judge)**
+- The free tier allowed **20 requests a day** for the default flash model. A silent retry loop made
+  a run look frozen; daily-quota errors now stop a run at once with their own stop reason.
+- The first live report cited **5 pages it had never read**, quoting search snippets cut off
+  mid-word, although the prompt said "fetch every page you cite". A program check on the final
+  answer now sends such a report back. **Rules in prompts are requests; rules in code are rules.**
+- The agent then satisfied that check by citing **one page** and attaching a real quote to a claim
+  the quote never made. The old reward scored it **0.75**; with per-claim rulings and the
+  three-source rule it scores **0.04**.
+- The judge passes **6/6 canaries** (planted bad reports: invented quote, off-topic, injection,
+  overclaim, unbacked claim, plus a good control). It still varies by about ±0.1 between
+  judgements of the same report, and once ruled "always guarantees" only "partly" contradicted by
+  "usually raises".
+
+**Run it** (everything uses free tiers or runs locally)
+```bash
+cp .env.example .env            # add GEMINI_API_KEY, TAVILY_API_KEY; OLLAMA_MODEL=qwen3:8b
+ollama pull qwen3:8b            # the judge
+python -m agent.models 3.5      # find the exact Gemini model id for GEMINI_MODEL
+python -m agent.doctor          # checks keys, models, search, judge and Docker
+
+python -m agent.research "What techniques have improved macro-F1 on GoEmotions since 2021?"
+python -m agent.reward judge runs/<run_id> --judge-provider ollama
+python -m agent.reward canaries --judge-provider ollama     # test the judge itself
+python -m agent.team research "..." --mode revise --judge-provider ollama
+python -m agent.team code "Try one change to improve macro-F1 on dev half A" --judge-provider ollama
+python -m agent.view runs/<run_id>                         # every step, message and reward
+```
+
+**Status:** done: the tool loop, tracing, the Docker sandbox, the researcher, the reward agent and
+messaging between agents with revise and best-of-N. Next: a dev-B scorer outside the sandbox and an
+end-to-end comparison (coder alone vs with the researcher vs with the reward loop), then memory of
+past feedback and the write-up.
+
+| File | What it is |
+|---|---|
+| `agent/loop.py` | the agent loop, with a program-run check on the final answer |
+| `agent/llm.py`, `agent/budget.py` | Gemini, Ollama and OpenAI-compatible providers; shared budget and rate limits |
+| `agent/tools.py`, `agent/sandbox/` | file and shell tools; the Docker sandbox and staged workspace |
+| `agent/web.py`, `agent/research.py` | web tools with address checks; the researcher and its citation checks |
+| `agent/reward.py` | the reward agent, judge ledger, canaries and judge statistics |
+| `agent/team.py` | the orchestrator: messages between agents, revise, best-of-N |
+| `agent/trace.py`, `agent/view.py`, `agent/doctor.py` | JSONL traces, the trace viewer, the setup checker |
 
 ## Limitations and next steps
 

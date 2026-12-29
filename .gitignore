@@ -8,3 +8,6 @@ models/
 .venv/
 data/domain/
 data/cache/
+
+.env
+runs/
