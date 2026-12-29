@@ -26,7 +26,7 @@ TYPE_CHECKS = {"string": str, "integer": int, "number": (int, float), "boolean":
 
 @dataclass
 class RunResult:
-    stop_reason: str  # "done" | "max_steps" | "model_error" | "budget"
+    stop_reason: str  # "done" | "max_steps" | "model_error" | "budget" | "quota"
     final_text: str
     steps: int
     messages: list[Message]
@@ -82,9 +82,16 @@ def describe(model: Model) -> str:
 
 
 def run_agent(model: Model, task: str, tools: list[Tool], system: str = DEFAULT_SYSTEM,
-              max_steps: int = 30, on_event: Callable[[str, dict], None] | None = None) -> RunResult:
+              max_steps: int = 30, on_event: Callable[[str, dict], None] | None = None,
+              check_final: Callable[[str], str | None] | None = None,
+              max_final_checks: int = 2) -> RunResult:
     """Run the loop until the model stops asking for tools, or the step budget runs out.
     One step = one model call plus the tools it asked for.
+
+    check_final(text) is a gate on the final answer, run by a program: it returns None to accept,
+    or a message saying what is wrong, which goes back to the model as a user turn. A prompt can
+    only ask for a rule; this enforces it. After max_final_checks rejections the answer is
+    accepted as it is (and the reward, which runs the same checks, will score it down).
 
     on_event(kind, payload) is told everything that happens, as plain dicts:
     run_start, model_call, tool_call, model_error, run_end. Tracing and the live printer are
@@ -94,6 +101,7 @@ def run_agent(model: Model, task: str, tools: list[Tool], system: str = DEFAULT_
     specs = [t.spec for t in tools]
     messages = [Message("user", text=task)]
     usage = {"input_tokens": 0, "output_tokens": 0}
+    rejections = 0
     t_run = time.perf_counter()
     ms = lambda t0: round((time.perf_counter() - t0) * 1000, 1)  # noqa: E731
 
@@ -110,11 +118,10 @@ def run_agent(model: Model, task: str, tools: list[Tool], system: str = DEFAULT_
         try:
             resp = model.complete(system, messages, specs)
         except ModelError as e:
-            if getattr(e, "is_budget", False):
-                emit("model_error", {"step": step, "ms": ms(t0), "error": str(e)})
-                return finish("budget", step, error=str(e))
+            # An error may name its own stop reason ("budget", "quota"), so a report can tell
+            # "we ran out" apart from "the provider broke".
             emit("model_error", {"step": step, "ms": ms(t0), "error": str(e)})
-            return finish("model_error", step, error=str(e))
+            return finish(getattr(e, "stop_reason", "model_error"), step, error=str(e))
         for k in usage:
             usage[k] += resp.usage.get(k, 0)
         messages.append(Message("assistant", text=resp.text, tool_calls=resp.tool_calls,
@@ -124,7 +131,14 @@ def run_agent(model: Model, task: str, tools: list[Tool], system: str = DEFAULT_
                                            for c in resp.tool_calls]})
 
         if not resp.tool_calls:
-            return finish("done", step, resp.text)
+            problem = check_final(resp.text) if check_final and rejections < max_final_checks \
+                else None
+            if problem is None:
+                return finish("done", step, resp.text)
+            rejections += 1
+            emit("final_rejected", {"step": step, "attempt": rejections, "problem": problem})
+            messages.append(Message("user", text=problem))
+            continue
         for c in resp.tool_calls:
             t0 = time.perf_counter()
             out = execute(c, by_name)

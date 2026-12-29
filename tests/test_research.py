@@ -214,3 +214,146 @@ def test_researcher_end_to_end_with_fake_model_and_web():
     assert check["quote_found_rate"] == 1.0 and check["unused_sources"] == []
     tool_names = {t.name for t in spec.tools}
     assert tool_names == {"web_search", "fetch_url"}  # no write, no shell: injection stays harmless
+
+
+def test_search_nudges_when_nothing_is_fetched():
+    usage = {}
+    search = web_search_tool(FakeSearch([Hit("T", "https://example.org/a", "s")]), usage=usage)
+    fetch_tool = fetch_url_tool(Library(), lambda u: Page(u, u, "", "text"), usage=usage)
+    outs = [search.fn({"query": f"q{i}"}) for i in range(4)]
+    assert "harness note" not in outs[2] and "4 searches and no page read" in outs[3]
+    fetch_tool.fn({"url": "https://example.org/a"})
+    assert "harness note" not in search.fn({"query": "q5"})
+
+
+# ---- fix 1: the citation gate on the researcher's final answer ---------------------------------
+
+from agent.research import citation_gate  # noqa: E402
+from agent.loop import run_agent  # noqa: E402
+from agent.tools import default_tools, Workspace  # noqa: E402
+
+GOOD_PAGE = Page("https://example.org/go", "https://example.org/go", "GoEmotions",
+                 "GoEmotions has 28 emotion categories plus neutral, labeled on Reddit comments.")
+GOOD_REPORT = ('# Labels\nGoEmotions has 28 categories [1].\n\n## Sources\n'
+               '[1] https://example.org/go | "GoEmotions has 28 emotion categories plus neutral"')
+SNIPPET_REPORT = ('# Labels\nGoEmotions has 28 categories [1].\n\n## Sources\n'
+                  '[1] https://elsewhere.org/x | "GoEmotions has 28 emotion categories plus ne"')
+
+
+def test_gate_rejects_unfetched_sources_and_accepts_verified_ones():
+    lib = Library()
+    lib.add(GOOD_PAGE)
+    gate = citation_gate(lib)
+    msg = gate(SNIPPET_REPORT)
+    assert msg.startswith("[harness] Report not accepted") and "never fetched" in msg
+    assert gate("# x\nno sources") is not None
+    assert gate(GOOD_REPORT) is None
+
+
+def test_loop_sends_rejected_answer_back_then_gives_up_after_max(tmp_path):
+    ws = Workspace(tmp_path)
+    events = []
+    gate = lambda text: None if text == "good" else "not yet"  # noqa: E731
+    r = run_agent(FakeModel([say("bad"), say("good")]), "t", default_tools(ws), check_final=gate,
+                  on_event=lambda k, p: events.append(k))
+    assert r.stop_reason == "done" and r.final_text == "good" and r.steps == 2
+    assert events.count("final_rejected") == 1
+    assert r.messages[2].role == "user" and r.messages[2].text == "not yet"
+    r = run_agent(FakeModel([say("bad")] * 3), "t", default_tools(ws), check_final=gate,
+                  max_final_checks=2)
+    assert r.stop_reason == "done" and r.final_text == "bad" and r.steps == 3
+
+
+def test_researcher_is_made_to_fetch_what_it_cites():
+    lib = Library()
+    spec = research_spec(FakeModel([
+        say(SNIPPET_REPORT),                                 # cites a page it never read
+        call("fetch_url", url="https://example.org/go"),    # told off, it reads one
+        say(GOOD_REPORT),
+    ]), lib, FakeSearch([]), fetcher=lambda u: GOOD_PAGE)
+    _, res = run_spec(spec, "How many labels?")
+    assert res.stop_reason == "done" and res.final_text == GOOD_REPORT
+    assert "never fetched" in res.messages[2].text
+
+
+# ---- fix 2: a reading service when a direct fetch is refused ----------------------------------
+
+class FakeExtractor:
+    name = "fake-extract"
+
+    def __init__(self, fail=False):
+        self.fail, self.urls = fail, []
+
+    def extract(self, url):
+        self.urls.append(url)
+        if self.fail:
+            raise ToolError("no text extracted")
+        return Page(url, url, "", "extracted text", via=self.name)
+
+
+def failing(msg):
+    def primary(url):
+        raise ToolError(msg)
+    return primary
+
+
+def test_fallback_used_for_blocks_and_pdfs_only():
+    ex = FakeExtractor()
+    for err in ("HTTP 403 for https://x", "HTTP 401 for x", "not a text page (application/pdf)",
+                "fetch failed: ReadTimeout"):
+        page = web.with_fallback(failing(err), ex)("https://example.org/p")
+        assert page.via == "fake-extract" and page.text == "extracted text"
+    # Our own refusals are never routed around.
+    for err in ("x resolves to a non-public address (127.0.0.1); refused",
+                "only http(s) URLs can be fetched", "HTTP 404 for x"):
+        with pytest.raises(ToolError, match=err.split()[0]):
+            web.with_fallback(failing(err), ex)("http://localhost/")
+    assert len(ex.urls) == 4
+
+
+def test_fallback_failure_reports_both_errors_and_no_extractor_reraises():
+    with pytest.raises(ToolError, match="HTTP 403.*fake-extract also failed: no text"):
+        web.with_fallback(failing("HTTP 403 for x"), FakeExtractor(fail=True))("https://e.org")
+    with pytest.raises(ToolError, match="^HTTP 403"):
+        web.with_fallback(failing("HTTP 403 for x"), None)("https://e.org")
+
+
+def test_extracted_pages_are_marked_and_quotes_checkable():
+    lib = Library()
+    tool = fetch_url_tool(lib, web.with_fallback(failing("HTTP 403 for x"), FakeExtractor()))
+    out = tool.fn({"url": "https://example.org/p"})
+    assert "via=fake-extract" in out
+    assert lib.contains_quote("https://example.org/p", "extracted text")
+
+
+def test_tavily_extract_parses_results(monkeypatch):
+    def post(url, **k):
+        assert url.endswith("/extract") and k["json"] == {"urls": ["https://e.org/a.pdf"]}
+        return httpx.Response(200, json={"results": [{"url": "https://e.org/a.pdf",
+                                                      "raw_content": " Paper text. "}],
+                                         "failed_results": []})
+    monkeypatch.setattr(web.httpx, "post", post)
+    page = web.TavilyExtract("k").extract("https://e.org/a.pdf")
+    assert page.text == "Paper text." and page.via == "tavily-extract"
+    monkeypatch.setattr(web.httpx, "post", lambda url, **k: httpx.Response(
+        200, json={"results": [], "failed_results": [{"url": "x", "error": "blocked"}]}))
+    with pytest.raises(ToolError, match="no text"):
+        web.TavilyExtract("k").extract("https://e.org/a.pdf")
+
+
+def test_library_loads_pages_saved_before_via_existed(tmp_path):
+    (tmp_path / "001.json").write_text('{"url": "u", "final_url": "u", "title": "", "text": "t"}')
+    assert Library.load(tmp_path).get("u").via == "direct"
+
+
+# ---- fix 3: failed fetches do not silence the nudge ---------------------------------------------
+
+def test_failed_fetches_do_not_count_as_reading():
+    usage = {}
+    search = web_search_tool(FakeSearch([Hit("T", "https://example.org/a", "s")]), usage=usage)
+    fetch_tool = fetch_url_tool(Library(), failing("HTTP 403 for x"), usage=usage)
+    for _ in range(2):
+        with pytest.raises(ToolError):
+            fetch_tool.fn({"url": "https://example.org/a"})
+    outs = [search.fn({"query": f"q{i}"}) for i in range(4)]
+    assert "no page read successfully yet" in outs[3]

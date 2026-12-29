@@ -9,6 +9,7 @@ from __future__ import annotations
 import itertools
 import json
 import os
+import sys
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Protocol
@@ -107,23 +108,70 @@ def call(name: str, **args) -> ModelResponse:
 # --------------------------------------------------------------------------------------------
 
 RETRY_STATUS = {429, 500, 502, 503, 504}
+MAX_RETRY_WAIT = 120.0  # a server asking us to wait longer than this is not a blip
+
+
+class QuotaExhausted(ModelError):
+    """A quota that will not come back within this run (e.g. free-tier requests per day).
+    Retrying is pointless, so the loop stops at once with stop_reason "quota"."""
+    stop_reason = "quota"
+
+
+def log_retry(msg: str) -> None:
+    """Retries used to be silent, so a run looked frozen for minutes. Replaceable (tests, UIs)."""
+    print(f"  ⟳ {msg}", file=sys.stderr, flush=True)
+
+
+def quota_details(r: httpx.Response) -> tuple[list[str], float | None]:
+    """Google puts the quota id and the wait it wants in error.details; others may not."""
+    try:
+        details = r.json()["error"].get("details", [])
+    except Exception:
+        return [], None
+    ids, delay = [], None
+    for d in details:
+        ids += [v.get("quotaId", "") for v in d.get("violations", []) or []]
+        if "retryDelay" in d:
+            try:
+                delay = float(str(d["retryDelay"]).rstrip("s"))
+            except ValueError:
+                pass
+    if delay is None and r.headers.get("retry-after", "").isdigit():
+        delay = float(r.headers["retry-after"])
+    return ids, delay
 
 
 def post_json(url: str, body: dict, headers: dict, timeout: float, retries: int = 5,
-              sleep: Callable[[float], None] = time.sleep) -> dict:
+              sleep: Callable[[float], None] = time.sleep,
+              on_retry: Callable[[str], None] | None = None) -> dict:
+    """POST with retries on rate limits, server errors and network errors. A 429 for a daily
+    quota, or one asking to wait more than MAX_RETRY_WAIT, raises QuotaExhausted instead."""
+    say = on_retry or log_retry
     delay = 2.0
     for attempt in range(retries + 1):
+        wait = delay
         try:
             r = httpx.post(url, json=body, headers=headers, timeout=timeout)
         except httpx.TransportError as e:
             if attempt == retries:
                 raise ModelError(f"network error: {e}") from e
+            why = f"{type(e).__name__}"
         else:
             if r.status_code == 200:
                 return r.json()
+            if r.status_code == 429:
+                ids, asked = quota_details(r)
+                if any("PerDay" in i for i in ids) or (asked or 0) > MAX_RETRY_WAIT:
+                    hours = f", resets in ~{asked / 3600:.1f} h" if asked else ""
+                    raise QuotaExhausted(
+                        f"quota exhausted ({', '.join(ids) or 'HTTP 429'}{hours}). Wait, or "
+                        f"switch to a model with its own quota (python -m agent.models).")
+                wait = max(delay, asked or 0)
             if r.status_code not in RETRY_STATUS or attempt == retries:
                 raise ModelError(f"HTTP {r.status_code}: {r.text[:500]}")
-        sleep(delay)
+            why = f"HTTP {r.status_code}"
+        say(f"{why}; retry {attempt + 1}/{retries} in {wait:.0f}s")
+        sleep(wait)
         delay = min(delay * 2, 60.0)
     raise ModelError("unreachable")
 
@@ -182,6 +230,9 @@ class GeminiModel:
         self.api_key = api_key or os.environ.get("GEMINI_API_KEY")
         if not self.api_key:
             raise ModelError("GEMINI_API_KEY is not set (put it in .env)")
+        if not self.model or any(c in self.model for c in " #\t\n"):
+            raise ModelError(f"GEMINI_MODEL looks broken: {self.model!r} (a comment or space "
+                             f"in .env?). List valid ids with: python -m agent.models")
         self.timeout = timeout
 
     def complete(self, system, messages, tools):
@@ -192,8 +243,14 @@ class GeminiModel:
             body["tools"] = [{"functionDeclarations": [
                 {"name": t.name, "description": t.description, "parameters": t.parameters}
                 for t in tools]}]
-        data = post_json(self.URL.format(model=self.model), body,
-                         {"x-goog-api-key": self.api_key}, self.timeout)
+        try:
+            data = post_json(self.URL.format(model=self.model), body,
+                             {"x-goog-api-key": self.api_key}, self.timeout)
+        except ModelError as e:
+            if str(e).startswith("HTTP 404"):
+                raise ModelError(f"model {self.model!r} not found (HTTP 404): check GEMINI_MODEL; "
+                                 f"list ids with python -m agent.models") from e
+            raise
         return from_gemini_response(data)
 
 

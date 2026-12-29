@@ -22,7 +22,7 @@ from .llm import Model, ModelError
 
 class BudgetExceeded(ModelError):
     """The team ran out of model calls or tokens. The loop ends with stop_reason "budget"."""
-    is_budget = True  # the loop checks this flag, so loop.py need not import this module
+    stop_reason = "budget"  # the loop reads this, so loop.py need not import this module
 
 
 class RateLimiter:

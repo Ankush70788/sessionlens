@@ -277,3 +277,35 @@ def test_cli_end_to_end_writes_trace(ws, tmp_path, monkeypatch, capsys):
     assert code == 0 and "It prints hi." in out and "trace:" in out
     (run_dir,) = (tmp_path / "runs").iterdir()
     assert summarize(load(run_dir))["stop_reason"] == "done"
+
+
+def quota_429(quota_id, delay):
+    import httpx
+    return httpx.Response(429, json={"error": {"code": 429, "details": [
+        {"violations": [{"quotaId": quota_id, "quotaValue": "20"}]},
+        {"retryDelay": delay}]}}, request=httpx.Request("POST", "http://x"))
+
+
+def test_daily_quota_fails_fast_with_its_own_stop_reason(monkeypatch, ws):
+    import httpx
+    from agent.llm import QuotaExhausted
+    monkeypatch.setattr(httpx, "post", lambda *a, **k: quota_429(
+        "GenerateRequestsPerDayPerProjectPerModel-FreeTier", "58706s"))
+    with pytest.raises(QuotaExhausted, match="PerDay.*16.3 h"):
+        post_json("http://x", {}, {}, 1, sleep=lambda s: pytest.fail("must not wait"))
+
+    class QuotaModel:
+        def complete(self, *a):
+            raise QuotaExhausted("out for today")
+    r = run_agent(QuotaModel(), "t", default_tools(ws, allow_run=False))
+    assert r.stop_reason == "quota"
+
+
+def test_per_minute_quota_waits_as_long_as_asked_and_says_so(monkeypatch):
+    import httpx
+    replies = iter([quota_429("GenerateRequestsPerMinutePerProjectPerModel-FreeTier", "17s"),
+                    httpx.Response(200, json={"ok": 1}, request=httpx.Request("POST", "http://x"))])
+    monkeypatch.setattr(httpx, "post", lambda *a, **k: next(replies))
+    waits, said = [], []
+    assert post_json("http://x", {}, {}, 1, sleep=waits.append, on_retry=said.append) == {"ok": 1}
+    assert waits == [17.0] and "HTTP 429; retry 1/5 in 17s" in said[0]

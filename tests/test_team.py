@@ -214,3 +214,15 @@ def test_list_gemini_models_filters_generate_content(monkeypatch):
     monkeypatch.setattr(llm.httpx, "get", lambda *a, **k: pages.pop(0))
     names = [m["name"] for m in llm.list_gemini_models("k")]
     assert names == ["models/a", "models/b"]
+
+
+def test_dotenv_skips_empty_values_and_inline_comments(tmp_path, monkeypatch):
+    from agent.cli import load_dotenv
+    for k in ("DOT_EMPTY", "DOT_SET", "DOT_COMMENT"):
+        monkeypatch.delenv(k, raising=False)
+    env = tmp_path / ".env"
+    env.write_text("DOT_EMPTY=\nDOT_SET='abc'\nDOT_COMMENT=8   # requests/minute\n# x=y\n")
+    load_dotenv(env)
+    import os
+    assert "DOT_EMPTY" not in os.environ
+    assert os.environ["DOT_SET"] == "abc" and os.environ["DOT_COMMENT"] == "8"

@@ -33,7 +33,9 @@ def load_dotenv(path: Path = Path(".env")) -> None:
         line = line.strip()
         if line and not line.startswith("#") and "=" in line:
             k, v = line.split("=", 1)
-            os.environ.setdefault(k.strip(), v.strip().strip("'\""))
+            v = v.split(" #", 1)[0].strip().strip("'\"")
+            if v:  # an empty `KEY=` line must not override a default with ""
+                os.environ.setdefault(k.strip(), v)
 
 
 def short(text: str, n: int = 300) -> str:
@@ -52,6 +54,8 @@ def printer(kind: str, e: dict) -> None:
         print(f"    {mark} {short(e['output'])}")
     elif kind == "model_error":
         print(f"\n!! model error: {e['error']}")
+    elif kind == "final_rejected":
+        print(f"\n⛔ answer sent back by the harness ({e['attempt']}): {short(e['problem'], 400)}")
 
 
 def main(argv: list[str] | None = None) -> int:

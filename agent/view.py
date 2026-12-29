@@ -48,6 +48,8 @@ def render_run(events: list[dict], full: bool = False) -> str:
             out.append(f"         → {e['name']}({short(e['args'], 120 if n else None)})  "
                        f"{secs(e['ms'])}")
             out.append(f"           {mark} {short(e['output'], n)}")
+        elif k == "final_rejected":
+            out.append(f"         ⛔ answer sent back ({e['attempt']}): {short(e['problem'], n)}")
         elif k == "model_error":
             out.append(f"step {e['step']:>2}  !! model error: {short(e['error'], n)}")
     out += ["", f"[{s['stop_reason']}] steps={s['steps']} tools={s['tool_calls']} "

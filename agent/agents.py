@@ -26,6 +26,7 @@ class AgentSpec:
     model: Model                   # may differ per agent (the judge must not be the worker's model)
     tools: list[Tool] = field(default_factory=list)
     max_steps: int = 30
+    check_final: Callable[[str], str | None] | None = None  # a program's gate on the answer
 
 
 _counts: dict[str, itertools.count] = {}
@@ -46,5 +47,6 @@ def run_spec(spec: AgentSpec, task: str, on_event: Listener | None = None,
     model = spec.model.for_agent(agent_id) if hasattr(spec.model, "for_agent") else spec.model
     result = run_agent(model, task, [*spec.tools, *extra_tools], system=spec.system,
                        max_steps=spec.max_steps,
-                       on_event=tagged(on_event, agent_id, parent_id, spec.name))
+                       on_event=tagged(on_event, agent_id, parent_id, spec.name),
+                       check_final=spec.check_final)
     return agent_id, result

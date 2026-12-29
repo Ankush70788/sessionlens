@@ -23,9 +23,10 @@ import numpy as np
 
 REPO = Path(__file__).resolve().parents[2]
 COPY = ["sessionlens", "scripts", "tests", "results", "requirements.txt", "README.md"]
-SKIP = shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store",
-                              "test_agent.py", "test_sandbox.py", "test_team.py",
-                              "test_research.py")  # the harness's own tests
+# The harness's own tests: they import agent/, which is never copied into the sandbox.
+HARNESS_TESTS = ("test_agent.py", "test_sandbox.py", "test_team.py", "test_research.py",
+                 "test_reward.py")
+SKIP = shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store", *HARNESS_TESTS)
 EMBEDDER = "bge-small"
 
 

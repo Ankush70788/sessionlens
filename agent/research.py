@@ -22,20 +22,23 @@ import argparse
 import re
 import sys
 from dataclasses import dataclass, field
+from typing import Callable
 
 from .agents import AgentSpec, run_spec
 from .budget import Budget, GovernedModel, limiter_for
 from .llm import PROVIDERS, Model, make_model
 from .tools import ToolError
 from .trace import Tracer, fan_out
-from .web import Library, fetch_url_tool, make_search, web_search_tool
+from .web import (Library, fetch, fetch_url_tool, make_extractor, make_search,
+                  web_search_tool, with_fallback)
 
 RESEARCH_SYSTEM = """You are a careful research agent. You answer a question by searching the web and
 reading pages, then you write a short report.
 
-Method:
-- Search with several different queries; prefer primary sources (papers, official docs, original
-  authors) over summaries of them.
+Method (every step is one model call, and free quotas can be as small as 20 calls a day):
+- Start with 2 to 4 searches using different words, then fetch the 3 to 6 most promising pages.
+  Prefer primary sources (papers, official docs, original authors) over summaries of them.
+- Search again only to fill a specific gap you can name. Aim to finish in about 12 steps.
 - Fetch every page you cite. Search snippets are not sources.
 - Note disagreements between sources instead of hiding them. Say what you could not find.
 
@@ -117,9 +120,54 @@ def verify_citations(report: Report, library: Library) -> dict:
     }
 
 
-def research_spec(model: Model, library: Library, search=None, max_steps: int = 25) -> AgentSpec:
-    tools = [web_search_tool(search or make_search()), fetch_url_tool(library)]
-    return AgentSpec("researcher", RESEARCH_SYSTEM, model, tools, max_steps)
+def deterministic_feedback(check: dict) -> list[str]:
+    fb = []
+    for r in check["citations"]:
+        if not r["fetched"]:
+            fb.append(f"[{r['id']}] cites {r['url']}, which was never fetched: fetch it or drop it.")
+        elif not r["quote_found"]:
+            fb.append(f"[{r['id']}] quote is not on {r['url']} verbatim: copy the exact text "
+                      f"from fetch_url output, or drop the claim.")
+        if not 5 <= r["quote_words"] <= 40:
+            fb.append(f"[{r['id']}] quote has {r['quote_words']} words; use 5 to 40.")
+    if check["markers_without_source"]:
+        fb.append(f"markers {check['markers_without_source']} have no source line.")
+    if check["unused_sources"]:
+        fb.append(f"sources {check['unused_sources']} are never cited in the text.")
+    if check["duplicate_ids"]:
+        fb.append(f"source ids {check['duplicate_ids']} are used twice.")
+    fb += [f"format: {e}" for e in check["format_errors"]]
+    if not check["n_citations"]:
+        fb.append("no citations: every factual claim needs a [n] and a quoted source.")
+    return fb
+
+
+def citation_gate(library: Library) -> Callable[[str], str | None]:
+    """The researcher's final answer must pass the same program check the reward runs. The first
+    real run cited 5 pages it had never read (quoting search snippets cut off mid-word) although
+    the prompt said "fetch every page you cite". A rule in a prompt is a request; this is a rule."""
+    def check(text: str) -> str | None:
+        c = verify_citations(parse_report(text), library)
+        blocking = (not c["n_citations"] or c["format_errors"] or c["markers_without_source"]
+                    or any(not r["quote_found"] for r in c["citations"]))
+        if not blocking:
+            return None
+        problems = "\n".join(f"- {f}" for f in deterministic_feedback(c))
+        return ("[harness] Report not accepted: a program checked every citation against the "
+                f"pages you fetched in this run.\n{problems}\n\nFix it: fetch each page you cite "
+                "and copy quotes exactly from the fetch_url output. If a page cannot be fetched, "
+                "use another source or drop the claim. Then reply with the full corrected report.")
+    return check
+
+
+def research_spec(model: Model, library: Library, search=None, max_steps: int = 25,
+                  fetcher=None) -> AgentSpec:
+    usage: dict = {}
+    fetcher = fetcher or with_fallback(fetch, make_extractor())
+    tools = [web_search_tool(search or make_search(), usage=usage),
+             fetch_url_tool(library, fetcher, usage=usage)]
+    return AgentSpec("researcher", RESEARCH_SYSTEM, model, tools, max_steps,
+                     check_final=citation_gate(library))
 
 
 def print_check(check: dict) -> None:
@@ -159,12 +207,13 @@ def main(argv: list[str] | None = None) -> int:
                              fan_out(printer, tracer))
     finally:
         tracer.close()
-    (tracer.dir / "report.md").write_text(result.final_text)
     print(f"\n[{result.stop_reason}] steps={result.steps} "
           f"tokens in={result.usage['input_tokens']} out={result.usage['output_tokens']}")
-    if result.stop_reason == "done":
+    if result.stop_reason == "done":  # no report file for a run that did not finish
+        (tracer.dir / "report.md").write_text(result.final_text)
         print_check(verify_citations(parse_report(result.final_text), library))
-    print(f"report: {tracer.dir / 'report.md'}   trace: python -m agent.view {tracer.dir}")
+        print(f"report: {tracer.dir / 'report.md'}")
+    print(f"trace:  python -m agent.view {tracer.dir}")
     return 0 if result.stop_reason == "done" else 1
 
 

@@ -235,3 +235,14 @@ def test_cli_sessionlens_mode_end_to_end(monkeypatch, capsys):
     finally:
         shutil.rmtree(runs, ignore_errors=True)
     assert "staged workspace" in capsys.readouterr().out
+
+
+def test_every_harness_test_is_kept_out_of_the_sandbox():
+    """A test file that imports agent/ cannot run inside the sandbox (agent/ is not copied), so it
+    must be listed in HARNESS_TESTS. This fails fast, without Docker, when a new one is added."""
+    from pathlib import Path
+    from agent.sandbox.stage import HARNESS_TESTS
+    tests = Path(__file__).parent
+    imports_agent = {p.name for p in tests.glob("test_*.py")
+                     if "from agent" in p.read_text() or "import agent" in p.read_text()}
+    assert imports_agent <= set(HARNESS_TESTS), imports_agent - set(HARNESS_TESTS)
