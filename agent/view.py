@@ -48,6 +48,14 @@ def render_run(events: list[dict], full: bool = False) -> str:
             out.append(f"         → {e['name']}({short(e['args'], 120 if n else None)})  "
                        f"{secs(e['ms'])}")
             out.append(f"           {mark} {short(e['output'], n)}")
+        elif k == "message":
+            out.append(f"  ✉  {e['from']} → {e['to']}: {short(e['text'], n)}")
+        elif k == "reply":
+            out.append(f"  ↩  {e['from']} → {e['to']}: {short(e['text'], n)}")
+        elif k == "reward":
+            comps = {a: b for a, b in e["components"].items() if b is not None}
+            out.append(f"  🏅 {e['mode']} round {e['round']} ({e['of']}): {e['score']:.2f} "
+                       f"[{e['verdict']}] {comps}")
         elif k == "final_rejected":
             out.append(f"         ⛔ answer sent back ({e['attempt']}): {short(e['problem'], n)}")
         elif k == "model_error":

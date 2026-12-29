@@ -84,7 +84,7 @@ def describe(model: Model) -> str:
 def run_agent(model: Model, task: str, tools: list[Tool], system: str = DEFAULT_SYSTEM,
               max_steps: int = 30, on_event: Callable[[str, dict], None] | None = None,
               check_final: Callable[[str], str | None] | None = None,
-              max_final_checks: int = 2) -> RunResult:
+              max_final_checks: int = 2, history: list[Message] | None = None) -> RunResult:
     """Run the loop until the model stops asking for tools, or the step budget runs out.
     One step = one model call plus the tools it asked for.
 
@@ -93,20 +93,27 @@ def run_agent(model: Model, task: str, tools: list[Tool], system: str = DEFAULT_
     only ask for a rule; this enforces it. After max_final_checks rejections the answer is
     accepted as it is (and the reward, which runs the same checks, will score it down).
 
+    history continues an earlier conversation: the task is appended to it as a new user turn, and
+    the list is extended in place. That is how a second message to the same agent, or a revise
+    round, keeps everything the agent already read and said.
+
     on_event(kind, payload) is told everything that happens, as plain dicts:
     run_start, model_call, tool_call, model_error, run_end. Tracing and the live printer are
     both just listeners; the loop itself does not know about files or screens."""
     emit = on_event or (lambda kind, payload: None)
     by_name = {t.name: t for t in tools}
     specs = [t.spec for t in tools]
-    messages = [Message("user", text=task)]
+    messages = history if history is not None else []
+    continued = len(messages)
+    messages.append(Message("user", text=task))
     usage = {"input_tokens": 0, "output_tokens": 0}
     rejections = 0
     t_run = time.perf_counter()
     ms = lambda t0: round((time.perf_counter() - t0) * 1000, 1)  # noqa: E731
 
     emit("run_start", {"task": task, "system": system, "model": describe(model),
-                       "tools": [t.name for t in tools], "max_steps": max_steps})
+                       "tools": [t.name for t in tools], "max_steps": max_steps,
+                       "continued_from": continued})
 
     def finish(stop_reason: str, steps: int, final_text: str = "", error: str | None = None):
         emit("run_end", {"stop_reason": stop_reason, "steps": steps, "usage": dict(usage),

@@ -41,12 +41,13 @@ def new_agent_id(role: str) -> str:
 
 def run_spec(spec: AgentSpec, task: str, on_event: Listener | None = None,
              parent_id: str | None = None, agent_id: str | None = None,
-             extra_tools: list[Tool] = ()) -> tuple[str, RunResult]:
+             extra_tools: list[Tool] = (), history: list | None = None
+             ) -> tuple[str, RunResult]:
     """Run one agent. Returns its agent_id (so children can name it as their parent) and result."""
     agent_id = agent_id or new_agent_id(spec.name)
     model = spec.model.for_agent(agent_id) if hasattr(spec.model, "for_agent") else spec.model
     result = run_agent(model, task, [*spec.tools, *extra_tools], system=spec.system,
                        max_steps=spec.max_steps,
                        on_event=tagged(on_event, agent_id, parent_id, spec.name),
-                       check_final=spec.check_final)
+                       check_final=spec.check_final, history=history)
     return agent_id, result
