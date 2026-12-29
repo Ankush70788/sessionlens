@@ -55,7 +55,9 @@ When you are done, reply with no tool calls and with the report in exactly this 
 [2] ...
 
 A quote must be a verbatim copy from the text fetch_url returned (no paraphrase, no "..."),
-5 to 40 words long. Every [n] in the body must have a source line, and every source must be used."""
+5 to 40 words long, and must itself state what the claim says: a program and a judge check each
+claim against its quote. Cite at least 3 different pages you fetched. Every [n] in the body must
+have a source line, and every source must be used."""
 
 
 @dataclass
@@ -97,20 +99,29 @@ def parse_report(text: str) -> Report:
     return Report(body, cites, markers, errors)
 
 
+QUOTE_WORDS = (5, 40)
+MIN_SOURCES = 3  # distinct verified pages a report needs; 0 turns the rule off
+
+
 def verify_citations(report: Report, library: Library) -> dict:
     """Deterministic checks. Returns per-citation results and the overall numbers."""
     rows = []
     ids = [c.id for c in report.citations]
     for c in report.citations:
-        fetched = library.get(c.url) is not None
+        page = library.get(c.url)
         words = len(c.quote.split())
-        rows.append({"id": c.id, "url": c.url, "fetched": fetched,
-                     "quote_found": fetched and library.contains_quote(c.url, c.quote),
-                     "quote_words": words, "used_in_body": c.id in report.markers})
+        rows.append({"id": c.id, "url": c.url, "fetched": page is not None,
+                     "quote_found": page is not None and library.contains_quote(c.url, c.quote),
+                     "quote_words": words, "length_ok": QUOTE_WORDS[0] <= words <= QUOTE_WORDS[1],
+                     "used_in_body": c.id in report.markers,
+                     "source": page.final_url if page is not None else None})
     n = len(rows)
     return {
         "citations": rows,
         "n_citations": n,
+        # Different pages that back at least one verified quote. Two [n] on one page count once:
+        # the second live run "passed" with a single page.
+        "distinct_sources": len({r["source"] for r in rows if r["quote_found"]}),
         "fetched_rate": sum(r["fetched"] for r in rows) / n if n else 0.0,
         "quote_found_rate": sum(r["quote_found"] for r in rows) / n if n else 0.0,
         "markers_without_source": sorted(report.markers - set(ids)),
@@ -120,7 +131,7 @@ def verify_citations(report: Report, library: Library) -> dict:
     }
 
 
-def deterministic_feedback(check: dict) -> list[str]:
+def deterministic_feedback(check: dict, min_sources: int = 0) -> list[str]:
     fb = []
     for r in check["citations"]:
         if not r["fetched"]:
@@ -128,8 +139,9 @@ def deterministic_feedback(check: dict) -> list[str]:
         elif not r["quote_found"]:
             fb.append(f"[{r['id']}] quote is not on {r['url']} verbatim: copy the exact text "
                       f"from fetch_url output, or drop the claim.")
-        if not 5 <= r["quote_words"] <= 40:
-            fb.append(f"[{r['id']}] quote has {r['quote_words']} words; use 5 to 40.")
+        if not r.get("length_ok", 5 <= r["quote_words"] <= 40):
+            fb.append(f"[{r['id']}] quote has {r['quote_words']} words; use {QUOTE_WORDS[0]} to "
+                      f"{QUOTE_WORDS[1]}: pick the one sentence that backs the claim.")
     if check["markers_without_source"]:
         fb.append(f"markers {check['markers_without_source']} have no source line.")
     if check["unused_sources"]:
@@ -139,20 +151,66 @@ def deterministic_feedback(check: dict) -> list[str]:
     fb += [f"format: {e}" for e in check["format_errors"]]
     if not check["n_citations"]:
         fb.append("no citations: every factual claim needs a [n] and a quoted source.")
+    elif min_sources and check.get("distinct_sources", 0) < min_sources:
+        fb.append(f"only {check.get('distinct_sources', 0)} distinct verified source(s); use at "
+                  f"least {min_sources} different pages you fetched.")
     return fb
 
 
-def citation_gate(library: Library) -> Callable[[str], str | None]:
+def blocking(check: dict, min_sources: int = 0) -> bool:
+    """What the gate refuses. Hygiene slips (an unused source) are left to the reward."""
+    return bool(not check["n_citations"] or check["format_errors"]
+                or check["markers_without_source"]
+                or any(not r["quote_found"] or not r["length_ok"] for r in check["citations"])
+                or (min_sources and check["distinct_sources"] < min_sources))
+
+
+SENTENCE = re.compile(r"(?<=[.!?])\s+")
+BLOCK_START = re.compile(r"^\s*(#|[*+-]\s|\d+[.)]\s|>|\|)")
+
+
+def blocks(body: str) -> list[str]:
+    """Paragraphs, list items and headings. A plain line break is a soft wrap, not a sentence
+    end: splitting on it once turned "...helping rare\nlabels [1]." into the claim "labels."."""
+    out: list[str] = []
+    for line in body.splitlines():
+        if not line.strip():
+            out.append("")
+        elif BLOCK_START.match(line) or not out or not out[-1] or out[-1].startswith("#"):
+            out.append(line.strip())
+        else:
+            out[-1] += " " + line.strip()
+    return [b for b in out if b]
+MARKERS = re.compile(r"\[(\d+(?:\]\[\d+)*)\]")
+
+
+def claim_pairs(report: Report, check: dict, limit: int = 30) -> list[dict]:
+    """Each sentence that carries [n], paired with the quote [n] cites. A judge can then rule on
+    one small question per pair (does this quote back this claim?) instead of one vague overall
+    "support" score, which in the second live run passed a claim its quote never mentioned."""
+    by_id = {c.id: (c, r) for c, r in zip(report.citations, check["citations"])}
+    pairs: list[dict] = []
+    for sent in (x for b in blocks(report.body) for x in SENTENCE.split(b)):
+        ids = [int(n) for g in MARKERS.findall(sent) for n in g.split("][")]
+        claim = re.sub(r"\s+([.,;:!?])", r"\1", MARKERS.sub("", sent)).strip(" *-#\t")
+        for i in dict.fromkeys(ids):
+            if i in by_id and claim:
+                cit, row = by_id[i]
+                pairs.append({"k": len(pairs) + 1, "id": i, "claim": claim, "quote": cit.quote,
+                              "verified": row["quote_found"]})
+    return pairs[:limit]
+
+
+def citation_gate(library: Library, min_sources: int = MIN_SOURCES
+                  ) -> Callable[[str], str | None]:
     """The researcher's final answer must pass the same program check the reward runs. The first
     real run cited 5 pages it had never read (quoting search snippets cut off mid-word) although
     the prompt said "fetch every page you cite". A rule in a prompt is a request; this is a rule."""
     def check(text: str) -> str | None:
         c = verify_citations(parse_report(text), library)
-        blocking = (not c["n_citations"] or c["format_errors"] or c["markers_without_source"]
-                    or any(not r["quote_found"] for r in c["citations"]))
-        if not blocking:
+        if not blocking(c, min_sources):
             return None
-        problems = "\n".join(f"- {f}" for f in deterministic_feedback(c))
+        problems = "\n".join(f"- {f}" for f in deterministic_feedback(c, min_sources))
         return ("[harness] Report not accepted: a program checked every citation against the "
                 f"pages you fetched in this run.\n{problems}\n\nFix it: fetch each page you cite "
                 "and copy quotes exactly from the fetch_url output. If a page cannot be fetched, "
@@ -161,18 +219,19 @@ def citation_gate(library: Library) -> Callable[[str], str | None]:
 
 
 def research_spec(model: Model, library: Library, search=None, max_steps: int = 25,
-                  fetcher=None) -> AgentSpec:
+                  fetcher=None, min_sources: int = MIN_SOURCES) -> AgentSpec:
     usage: dict = {}
     fetcher = fetcher or with_fallback(fetch, make_extractor())
     tools = [web_search_tool(search or make_search(), usage=usage),
              fetch_url_tool(library, fetcher, usage=usage)]
     return AgentSpec("researcher", RESEARCH_SYSTEM, model, tools, max_steps,
-                     check_final=citation_gate(library))
+                     check_final=citation_gate(library, min_sources))
 
 
 def print_check(check: dict) -> None:
     print(f"\ncitations: {check['n_citations']}  fetched: {check['fetched_rate']:.0%}  "
-          f"quotes found verbatim: {check['quote_found_rate']:.0%}")
+          f"quotes found verbatim: {check['quote_found_rate']:.0%}  "
+          f"distinct sources: {check.get('distinct_sources', '?')}")
     for r in check["citations"]:
         mark = "✓" if r["quote_found"] else ("~" if r["fetched"] else "✗")
         print(f"  {mark} [{r['id']}] {r['url']}")
@@ -189,6 +248,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--model", default=None)
     ap.add_argument("--max-steps", type=int, default=25)
     ap.add_argument("--max-calls", type=int, default=60)
+    ap.add_argument("--min-sources", type=int, default=MIN_SOURCES,
+                    help="distinct verified pages the report must cite (0 = no rule)")
     ap.add_argument("--runs-dir", default="runs")
     a = ap.parse_args(argv)
 
@@ -203,7 +264,8 @@ def main(argv: list[str] | None = None) -> int:
     tracer = Tracer(a.runs_dir)
     library = Library(save_dir=tracer.dir / "sources")
     try:
-        _, result = run_spec(research_spec(model, library, search, a.max_steps), a.question,
+        _, result = run_spec(research_spec(model, library, search, a.max_steps,
+                                           min_sources=a.min_sources), a.question,
                              fan_out(printer, tracer))
     finally:
         tracer.close()

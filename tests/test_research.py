@@ -206,7 +206,7 @@ def test_researcher_end_to_end_with_fake_model_and_web():
         call("fetch_url", url="https://example.org/go"),
         say("# Labels\nGoEmotions has 28 categories [1].\n\n## Sources\n"
             '[1] https://example.org/go | "GoEmotions has 28 emotion categories plus neutral"'),
-    ]), lib, FakeSearch([Hit("GoEmotions", "https://example.org/go", "s")]))
+    ]), lib, FakeSearch([Hit("GoEmotions", "https://example.org/go", "s")]), min_sources=1)
     spec.tools[1] = fetch_url_tool(lib, fetcher)
     _, res = run_spec(spec, "How many labels does GoEmotions have?")
     assert res.stop_reason == "done"
@@ -243,7 +243,7 @@ SNIPPET_REPORT = ('# Labels\nGoEmotions has 28 categories [1].\n\n## Sources\n'
 def test_gate_rejects_unfetched_sources_and_accepts_verified_ones():
     lib = Library()
     lib.add(GOOD_PAGE)
-    gate = citation_gate(lib)
+    gate = citation_gate(lib, min_sources=1)
     msg = gate(SNIPPET_REPORT)
     assert msg.startswith("[harness] Report not accepted") and "never fetched" in msg
     assert gate("# x\nno sources") is not None
@@ -270,7 +270,7 @@ def test_researcher_is_made_to_fetch_what_it_cites():
         say(SNIPPET_REPORT),                                 # cites a page it never read
         call("fetch_url", url="https://example.org/go"),    # told off, it reads one
         say(GOOD_REPORT),
-    ]), lib, FakeSearch([]), fetcher=lambda u: GOOD_PAGE)
+    ]), lib, FakeSearch([]), fetcher=lambda u: GOOD_PAGE, min_sources=1)
     _, res = run_spec(spec, "How many labels?")
     assert res.stop_reason == "done" and res.final_text == GOOD_REPORT
     assert "never fetched" in res.messages[2].text
@@ -357,3 +357,69 @@ def test_failed_fetches_do_not_count_as_reading():
             fetch_tool.fn({"url": "https://example.org/a"})
     outs = [search.fn({"query": f"q{i}"}) for i in range(4)]
     assert "no page read successfully yet" in outs[3]
+
+
+# ---- step 6b: distinct sources, quote length, claim pairs --------------------------------------
+
+from agent.research import claim_pairs  # noqa: E402
+
+PAGES = [Page(f"https://s{i}.org/p", f"https://s{i}.org/p", "", f"Source {i} says thresholds help "
+              f"rare labels a great deal in study {i}.") for i in range(3)]
+
+
+def three_source_report(n_sources=3, same_page=False):
+    lines, body = [], []
+    for i in range(3):
+        j = 0 if same_page else min(i, n_sources - 1)
+        body.append(f"Claim {i} holds [{i + 1}].")
+        lines.append(f'[{i + 1}] https://s{j}.org/p | "Source {j} says thresholds help rare labels"')
+    return "# R\n" + " ".join(body) + "\n\n## Sources\n" + "\n".join(lines)
+
+
+def lib3():
+    lib = Library()
+    for pg in PAGES:
+        lib.add(pg)
+    return lib
+
+
+def test_distinct_sources_count_pages_not_citations():
+    assert verify_citations(parse_report(three_source_report()), lib3())["distinct_sources"] == 3
+    one = verify_citations(parse_report(three_source_report(same_page=True)), lib3())
+    assert one["distinct_sources"] == 1 and one["quote_found_rate"] == 1.0
+
+
+def test_gate_requires_min_sources_and_quote_length():
+    gate = citation_gate(lib3(), min_sources=3)
+    assert gate(three_source_report()) is None
+    msg = gate(three_source_report(same_page=True))
+    assert "only 1 distinct verified source(s); use at least 3" in msg
+    assert citation_gate(lib3(), min_sources=0)(three_source_report(same_page=True)) is None
+    long_quote = ('# R\nX [1].\n\n## Sources\n[1] https://s0.org/p | "Source 0 says thresholds"')
+    assert "use 5 to 40" in citation_gate(lib3(), min_sources=0)(long_quote)
+
+
+def test_claim_pairs_split_sentences_and_keep_decimals():
+    text = ("# T\nBaseline macro-F1 was 0.46 [1]. Loss tweaks help [1][2]. No cite here.\n"
+            "* Thresholds matter [3]\n\n## Sources\n"
+            '[1] https://s0.org/p | "Source 0 says thresholds help rare labels"\n'
+            '[2] https://nowhere.org/x | "not fetched at all, so unverified"\n'
+            '[3] https://s1.org/p | "Source 1 says thresholds help rare labels"')
+    rep = parse_report(text)
+    pairs = claim_pairs(rep, verify_citations(rep, lib3()))
+    got = [(p["k"], p["id"], p["claim"], p["verified"]) for p in pairs]
+    assert got == [(1, 1, "Baseline macro-F1 was 0.46.", True),
+                   (2, 1, "Loss tweaks help.", True), (3, 2, "Loss tweaks help.", False),
+                   (4, 3, "Thresholds matter", True)]
+
+
+def test_claims_survive_soft_wrapped_lines_and_lists():
+    text = ("# T\nTuning one threshold per label usually raises macro-F1, mostly by helping rare\n"
+            "labels [1]. Second sentence [1].\n\n- A list item [1]\n- Another\n  wrapped item [1]\n"
+            "## Head [1]\n\n## Sources\n"
+            '[1] https://s0.org/p | "Source 0 says thresholds help rare labels"')
+    rep = parse_report(text)
+    claims = [p["claim"] for p in claim_pairs(rep, verify_citations(rep, lib3()))]
+    assert claims == ["Tuning one threshold per label usually raises macro-F1, mostly by helping "
+                      "rare labels.", "Second sentence.", "A list item", "Another wrapped item",
+                      "Head"]
