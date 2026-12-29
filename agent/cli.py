@@ -16,7 +16,8 @@ import os
 import sys
 from pathlib import Path
 
-from .llm import make_model
+from .budget import Budget, GovernedModel, limiter_for
+from .llm import PROVIDERS, make_model
 from .loop import run_agent
 from .tools import Workspace, default_tools
 from .sandbox import (DockerSandbox, HostExecutor, build_image, docker_available,
@@ -62,15 +63,18 @@ def main(argv: list[str] | None = None) -> int:
                        help="stage a fresh copy of this repo (no test set, no dev half B)")
     ap.add_argument("--run", choices=["off", "host", "docker"], default=None,
                     help="where shell commands run (default: docker with --sessionlens, else off)")
-    ap.add_argument("--provider", default="gemini", choices=["gemini", "ollama"])
+    ap.add_argument("--provider", default="gemini", choices=PROVIDERS)
     ap.add_argument("--model", default=None)
     ap.add_argument("--max-steps", type=int, default=30)
+    ap.add_argument("--max-calls", type=int, default=200,
+                    help="model calls allowed for the whole run (protects free-tier daily quotas)")
     ap.add_argument("--runs-dir", default="runs", help="where traces are written")
     a = ap.parse_args(argv)
     run_mode = a.run or ("docker" if a.sessionlens else "off")
 
     load_dotenv()
-    model = make_model(a.provider, a.model)
+    model = GovernedModel(make_model(a.provider, a.model), Budget(max_calls=a.max_calls),
+                          limiter_for(a.provider))
     tracer = Tracer(a.runs_dir)
     if a.sessionlens:
         root = stage_workspace(tracer.dir / "workspace")

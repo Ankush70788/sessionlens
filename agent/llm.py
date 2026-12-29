@@ -176,6 +176,8 @@ class GeminiModel:
     URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 
     def __init__(self, model: str | None = None, api_key: str | None = None, timeout: float = 120):
+        # The default is the last id confirmed in this repo. To move to a newer one (the plan
+        # is Gemini 3.5), run `python -m agent.models` and set GEMINI_MODEL to the exact id.
         self.model = model or os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
         self.api_key = api_key or os.environ.get("GEMINI_API_KEY")
         if not self.api_key:
@@ -244,9 +246,115 @@ class OllamaModel:
         return from_ollama_response(post_json(f"{self.host}/api/chat", body, {}, self.timeout))
 
 
+def list_gemini_models(api_key: str | None = None) -> list[dict]:
+    """The models this key may call with generateContent: use it to find the exact id of a
+    new model (e.g. a 3.5 release) instead of guessing, then put it in GEMINI_MODEL."""
+    key = api_key or os.environ.get("GEMINI_API_KEY")
+    if not key:
+        raise ModelError("GEMINI_API_KEY is not set (put it in .env)")
+    out, token = [], None
+    while True:
+        params = {"pageSize": 1000, **({"pageToken": token} if token else {})}
+        r = httpx.get("https://generativelanguage.googleapis.com/v1beta/models",
+                      params=params, headers={"x-goog-api-key": key}, timeout=30)
+        if r.status_code != 200:
+            raise ModelError(f"HTTP {r.status_code}: {r.text[:300]}")
+        data = r.json()
+        out += [m for m in data.get("models", [])
+                if "generateContent" in m.get("supportedGenerationMethods", [])]
+        token = data.get("nextPageToken")
+        if not token:
+            return out
+
+
+# --------------------------------------------------------------------------------------------
+# OpenAI-compatible chat completions: Groq, OpenRouter, LM Studio, vLLM, ... Many free tiers
+# speak this format, which gives a judge from a different model family than the worker.
+# --------------------------------------------------------------------------------------------
+
+def to_openai_messages(system: str, messages: list[Message]) -> list[dict]:
+    out = [{"role": "system", "content": system}] if system else []
+    for m in messages:
+        if m.role == "user":
+            out.append({"role": "user", "content": m.text})
+        elif m.role == "assistant":
+            msg: dict = {"role": "assistant", "content": m.text or None}
+            if m.tool_calls:
+                msg["tool_calls"] = [{"id": c.id, "type": "function", "function": {
+                    "name": c.name, "arguments": json.dumps(c.args)}} for c in m.tool_calls]
+            out.append(msg)
+        elif m.role == "tool":
+            content = f"ERROR: {m.text}" if m.is_error else m.text
+            out.append({"role": "tool", "tool_call_id": m.tool_call_id, "content": content})
+    return out
+
+
+def from_openai_response(data: dict) -> ModelResponse:
+    choices = data.get("choices") or []
+    if not choices:
+        raise ModelError(f"no choices: {json.dumps(data)[:500]}")
+    msg = choices[0].get("message") or {}
+    calls = []
+    for c in msg.get("tool_calls") or []:
+        raw = c["function"].get("arguments") or "{}"
+        try:
+            args = json.loads(raw) if isinstance(raw, str) else raw
+        except json.JSONDecodeError:
+            # Pass the broken JSON on: check_args turns it into an error the model can fix.
+            args = {"_invalid_json": raw}
+        calls.append(ToolCall(c.get("id") or new_call_id(), c["function"]["name"], args))
+    u = data.get("usage") or {}
+    usage = {"input_tokens": u.get("prompt_tokens", 0),
+             "output_tokens": u.get("completion_tokens", 0)}
+    return ModelResponse(text=msg.get("content") or "", tool_calls=calls, usage=usage)
+
+
+# provider -> (base url, env var holding the key, env var holding the model id). No default
+# model ids on purpose: free model lists change every few weeks, so you name one yourself.
+OPENAI_COMPAT = {
+    "groq": ("https://api.groq.com/openai/v1", "GROQ_API_KEY", "GROQ_MODEL"),
+    "openrouter": ("https://openrouter.ai/api/v1", "OPENROUTER_API_KEY", "OPENROUTER_MODEL"),
+    "openai": (os.environ.get("OPENAI_COMPAT_BASE_URL", ""), "OPENAI_COMPAT_API_KEY",
+               "OPENAI_COMPAT_MODEL"),
+}
+
+
+class OpenAICompatModel:
+    def __init__(self, provider: str, model: str | None = None, timeout: float = 120):
+        base, key_env, model_env = OPENAI_COMPAT[provider]
+        if provider == "openai":
+            base = os.environ.get("OPENAI_COMPAT_BASE_URL", base)
+        self.provider = provider
+        self.base = base.rstrip("/")
+        self.model = model or os.environ.get(model_env)
+        self.api_key = os.environ.get(key_env, "")
+        if not self.base:
+            raise ModelError("OPENAI_COMPAT_BASE_URL is not set")
+        if not self.model:
+            raise ModelError(f"no model for {provider}: pass --model or set {model_env}")
+        if not self.api_key and provider != "openai":
+            raise ModelError(f"{key_env} is not set (put it in .env)")
+        self.timeout = timeout
+
+    def complete(self, system, messages, tools):
+        body: dict = {"model": self.model, "messages": to_openai_messages(system, messages)}
+        if tools:
+            body["tools"] = [{"type": "function", "function": {
+                "name": t.name, "description": t.description, "parameters": t.parameters}}
+                for t in tools]
+        headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
+        return from_openai_response(
+            post_json(f"{self.base}/chat/completions", body, headers, self.timeout))
+
+
+PROVIDERS = ("gemini", "ollama", *OPENAI_COMPAT)
+
+
 def make_model(provider: str, model: str | None = None) -> Model:
     if provider == "gemini":
         return GeminiModel(model)
     if provider == "ollama":
         return OllamaModel(model)
-    raise ValueError(f"unknown provider {provider!r} (use gemini or ollama)")
+    if provider in OPENAI_COMPAT:
+        return OpenAICompatModel(provider, model)
+    raise ValueError(f"unknown provider {provider!r} (use one of: {', '.join(PROVIDERS)})")

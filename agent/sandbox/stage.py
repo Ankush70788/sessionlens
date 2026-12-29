@@ -24,7 +24,8 @@ import numpy as np
 REPO = Path(__file__).resolve().parents[2]
 COPY = ["sessionlens", "scripts", "tests", "results", "requirements.txt", "README.md"]
 SKIP = shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store",
-                              "test_agent.py", "test_sandbox.py")  # the harness's own tests
+                              "test_agent.py", "test_sandbox.py", "test_team.py",
+                              "test_research.py")  # the harness's own tests
 EMBEDDER = "bge-small"
 
 

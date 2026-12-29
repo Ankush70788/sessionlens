@@ -28,8 +28,15 @@ def render_run(events: list[dict], full: bool = False) -> str:
     s = summarize(events)
     out = [f"run {s['run_id']}  model={s['model']}",
            f"task: {short(s['task'], None if full else 300)}", ""]
+    team = len({e.get("agent_id") for e in events if e.get("agent_id")}) > 1
     for e in events:
         k = e["kind"]
+        if team and k in ("run_start", "run_end") and e.get("parent_id"):
+            verb = "starts" if k == "run_start" else f"ends [{e['stop_reason']}]"
+            out.append(f"── {e['agent_id']} {verb} (asked by {e['parent_id']})")
+            continue
+        if team and k in ("model_call", "model_error"):
+            out.append(f"[{e.get('agent_id', '?')}]")
         if k == "model_call":
             u = e["usage"]
             out.append(f"step {e['step']:>2}  model {secs(e['ms'])}  "
@@ -50,6 +57,10 @@ def render_run(events: list[dict], full: bool = False) -> str:
     for name, t in sorted(s["by_tool"].items()):
         out.append(f"  {name:<12} calls={t['calls']:<3} errors={t['errors']:<3} "
                    f"time={secs(t['ms'])}")
+    if team:
+        for aid, a in s["by_agent"].items():
+            out.append(f"  {aid:<16} model_calls={a['model_calls']:<4} tokens={a['tokens']:<8} "
+                       f"parent={a['parent_id'] or '-'}")
     return "\n".join(out)
 
 

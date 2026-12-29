@@ -26,7 +26,7 @@ TYPE_CHECKS = {"string": str, "integer": int, "number": (int, float), "boolean":
 
 @dataclass
 class RunResult:
-    stop_reason: str  # "done" | "max_steps" | "model_error"
+    stop_reason: str  # "done" | "max_steps" | "model_error" | "budget"
     final_text: str
     steps: int
     messages: list[Message]
@@ -110,6 +110,9 @@ def run_agent(model: Model, task: str, tools: list[Tool], system: str = DEFAULT_
         try:
             resp = model.complete(system, messages, specs)
         except ModelError as e:
+            if getattr(e, "is_budget", False):
+                emit("model_error", {"step": step, "ms": ms(t0), "error": str(e)})
+                return finish("budget", step, error=str(e))
             emit("model_error", {"step": step, "ms": ms(t0), "error": str(e)})
             return finish("model_error", step, error=str(e))
         for k in usage:

@@ -35,7 +35,8 @@ class Tracer:
                "run_id": self.run_id, "kind": kind, **payload}
         self._f.write(json.dumps(rec, default=str) + "\n")
         self._f.flush()
-        if kind == "run_end":
+        # In a team, child agents end before the root does: only the root's end closes the file.
+        if kind == "run_end" and not payload.get("parent_id"):
             self.close()
 
     def close(self) -> None:
@@ -50,6 +51,19 @@ def fan_out(*listeners: Callable[[str, dict], None] | None) -> Callable[[str, di
     def emit(kind: str, payload: dict) -> None:
         for f in active:
             f(kind, payload)
+    return emit
+
+
+def tagged(listener: Callable[[str, dict], None] | None, agent_id: str,
+           parent_id: str | None = None, role: str | None = None) -> Callable[[str, dict], None]:
+    """Stamp every event with who emitted it, so one trace file can hold a whole team: agent_id
+    is this run (e.g. "researcher#2"), parent_id is the run that started it, role its kind.
+    The loop itself stays unaware of teams."""
+    extra = {"agent_id": agent_id, "parent_id": parent_id, "role": role or agent_id.split("#")[0]}
+
+    def emit(kind: str, payload: dict) -> None:
+        if listener is not None:
+            listener(kind, {**extra, **payload})
     return emit
 
 
@@ -68,9 +82,10 @@ def load(path: str | Path) -> list[dict]:
 
 
 def summarize(events: list[dict]) -> dict:
-    """The numbers you compare runs by. Works on an unfinished trace too."""
-    start = next((e for e in events if e["kind"] == "run_start"), {})
-    end = next((e for e in events if e["kind"] == "run_end"), None)
+    """The numbers you compare runs by. Works on an unfinished trace too. In a team trace the
+    start and end are the root agent's, and the totals cover every agent (see by_agent)."""
+    start = next((e for e in events if e["kind"] == "run_start" and not e.get("parent_id")), {})
+    end = next((e for e in events if e["kind"] == "run_end" and not e.get("parent_id")), None)
     model_calls = [e for e in events if e["kind"] == "model_call"]
     tool_calls = [e for e in events if e["kind"] == "tool_call"]
     by_tool: dict[str, dict] = {}
@@ -79,7 +94,15 @@ def summarize(events: list[dict]) -> dict:
         s["calls"] += 1
         s["errors"] += int(t["is_error"])
         s["ms"] += t["ms"]
+    by_agent: dict[str, dict] = {}
+    for e in model_calls:
+        if "agent_id" in e:
+            a = by_agent.setdefault(e["agent_id"], {"parent_id": e.get("parent_id"),
+                                                    "model_calls": 0, "tokens": 0})
+            a["model_calls"] += 1
+            a["tokens"] += e["usage"].get("input_tokens", 0) + e["usage"].get("output_tokens", 0)
     return {
+        "by_agent": by_agent,
         "run_id": start.get("run_id"),
         "task": start.get("task"),
         "model": start.get("model"),
